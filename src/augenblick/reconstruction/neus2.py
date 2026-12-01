@@ -8,7 +8,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 from augenblick.core.errors import SceneError
 from augenblick.core.registry import register_reconstruction
@@ -32,6 +32,9 @@ class Neus2Config(EvalParams, ResolutionParams):
         "help": "Marching-cubes grid per axis (upstream default 512)"})
     num_cluster: int = field(default=1, metadata={
         "help": "Connected components to keep in the mesh; 0 keeps every component"})
+    color_query: Literal["radial", "camera"] = field(default="radial", metadata={
+        "help": "Vertex-color query direction: upstream's outward radial, or training camera 0 "
+                "(accurate only where that camera sees the surface)"})
     bound_percentile: float = field(default=1.0, metadata={
         "help": "SfM-point percentile box that centres the bounding sphere"})
     bound_margin: float = field(default=1.1, metadata={"help": "Bounding-sphere radius multiplier"})
@@ -98,7 +101,7 @@ class Neus2Backend(SubprocessBackend):
             Stage("Mesh extraction", [
                 py, str(lib / "extract_mesh.py"), "-m", str(output_dir),
                 "--n_steps", str(c.n_steps), "--mc_res", str(c.mc_res),
-                "--num_cluster", str(c.num_cluster)]),
+                "--num_cluster", str(c.num_cluster), "--color_query", c.color_query]),
         ]
         # After meshing, as in GW, so a failed render still leaves a mesh.
         if c.eval:

@@ -33,7 +33,12 @@ def test_neus2_argv():
     assert train.cmd == [py, str(LIB / "train.py"), "-m", "/out", "--n_steps", "30000",
                          "--ek_loss_weight", "0.01", "--mask_loss_weight", "0.0"]
     assert mesh.cmd == [py, str(LIB / "extract_mesh.py"), "-m", "/out", "--n_steps", "30000",
-                        "--mc_res", "1024", "--num_cluster", "1"]
+                        "--mc_res", "1024", "--num_cluster", "1", "--color_query", "radial"]
+
+
+def test_neus2_color_query_reaches_extract_mesh():
+    mesh = Neus2Backend(Neus2Config(color_query="camera")).stages(SCENE, OUT)[2]
+    assert mesh.cmd[-2:] == ["--color_query", "camera"]
 
 
 def test_neus2_eval_adds_render_stage():
@@ -118,6 +123,7 @@ def test_neus2_patches_present():
     headers = LIB / "include" / "neural-graphics-primitives"
     for name in ("nerf_network.h", "takikawa_encoding.cuh"):
         assert not re.search(r"^\s*parallel_for_gpu\(", (headers / name).read_text(), re.M)
+    assert "NEUS2_MESH_COLOR_QUERY" in (LIB / "src" / "testbed_nerf.cu").read_text()
     for name in ("prepare.py", "train.py", "extract_mesh.py", "render.py", "scene_io.py", "ngp_session.py"):
         assert "LOCAL PATCH (augenblick)" in (LIB / name).read_text().splitlines()[0]
 

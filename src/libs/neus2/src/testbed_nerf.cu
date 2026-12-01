@@ -22,6 +22,7 @@
 
 #include <filesystem/directory.h>
 #include <filesystem/path.h>
+#include <cstdlib>
 
 
 #ifdef copysign
@@ -835,11 +836,17 @@ __global__ void advance_pos_nerf(
 	payload.t = t;
 }
 
-__global__ void generate_nerf_network_inputs_from_positions(const uint32_t n_elements, BoundingBox aabb, const Vector3f* __restrict__ pos, PitchedPtr<NerfCoordinate> network_input, const float* extra_dims) {
+// LOCAL PATCH (augenblick): mesh colors may be queried along a camera-to-vertex ray instead of
+// upstream's radial direction, which approaches most of the surface from behind.
+__host__ __device__ inline Vector3f mesh_color_query_direction(const Vector3f& position, const Vector3f& camera_position, bool use_camera_direction) {
+	return (position - (use_camera_direction ? camera_position : Vector3f::Constant(0.5f))).normalized();
+}
+
+__global__ void generate_nerf_network_inputs_from_positions(const uint32_t n_elements, BoundingBox aabb, const Vector3f* __restrict__ pos, PitchedPtr<NerfCoordinate> network_input, const float* extra_dims, const Vector3f camera_position, bool use_camera_direction) {
 	const uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
 	if (i >= n_elements) return;
 
-	Vector3f dir=(pos[i]-Vector3f::Constant(0.5f)).normalized(); // choose outward pointing directions, for want of a better choice
+	Vector3f dir = mesh_color_query_direction(pos[i], camera_position, use_camera_direction);
 	network_input(i)->set_with_optional_extra_dims(warp_position(pos[i], aabb), warp_direction(dir), warp_dt(MIN_CONE_STEPSIZE()), extra_dims, network_input.stride_in_bytes);
 }
 
@@ -4024,7 +4031,9 @@ void Testbed::optimise_mesh_step(uint32_t n_steps) {
 			m_aabb,
 			m_mesh.verts.data(),
 			PitchedPtr<NerfCoordinate>((NerfCoordinate*)coords.data(), 1, 0, extra_stride),
-			extra_dims_gpu
+			extra_dims_gpu,
+			Vector3f::Zero(),
+			false
 		);
 
 		// For each optimizer step, we need the density at the given pos...
@@ -4073,7 +4082,13 @@ void Testbed::compute_mesh_vertex_colors() {
 
 		GPUMatrix<float> positions_matrix((float*)coords.data(), floats_per_coord, n_verts);
 		GPUMatrix<float> color_matrix(mlp_out.data(), 7, n_verts);
-		linear_kernel(generate_nerf_network_inputs_from_positions, 0, m_inference_stream, n_verts, m_aabb, m_mesh.verts.data(), PitchedPtr<NerfCoordinate>((NerfCoordinate*)coords.data(), 1, 0, extra_stride), extra_dims_gpu);
+		// LOCAL PATCH (augenblick): NEUS2_MESH_COLOR_QUERY=camera queries from the current camera.
+		const char* color_query = std::getenv("NEUS2_MESH_COLOR_QUERY");
+		const std::string query_mode = color_query ? color_query : "";
+		if (!query_mode.empty() && query_mode != "radial" && query_mode != "camera") {
+			throw std::runtime_error{"Unknown NEUS2_MESH_COLOR_QUERY: " + query_mode};
+		}
+		linear_kernel(generate_nerf_network_inputs_from_positions, 0, m_inference_stream, n_verts, m_aabb, m_mesh.verts.data(), PitchedPtr<NerfCoordinate>((NerfCoordinate*)coords.data(), 1, 0, extra_stride), extra_dims_gpu, Vector3f(m_camera.col(3)), query_mode == "camera");
 		m_network->inference(m_inference_stream, positions_matrix, color_matrix);
 		linear_kernel(extract_srgb_with_activation, 0, m_inference_stream, n_verts * 3, 3, mlp_out.data(), (float*)m_mesh.vert_colors.data(), m_nerf.rgb_activation, m_nerf.training.linear_colors);
 	}
