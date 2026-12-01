@@ -111,6 +111,7 @@ Eigen outside `Eigen/` and `unsupported/`. **Kept as headers only:** `imgui.h`, 
 | 2d | `dependencies/pybind11/` | upstream pybind11 v2.13.6 (trimmed) replaces 2.7 | 2.7 reads numpy 1's `PyArray_Descr`; the env is numpy 2.2.6 |
 | 2e | `CMakeLists.txt` | `set(PYBIND11_FINDPYTHON ON)` before `add_subdirectory(pybind11)` | otherwise pybind11's legacy search links `/usr/lib64/libpython3.9.so` |
 | 2f | `nerf_network.h` (5×), `takikawa_encoding.cuh` (1×) | `parallel_for_gpu` → `tcnn::parallel_for_gpu` | CUDA 13 applies two-phase lookup inside templates |
+| 2g | `src/testbed_nerf.cu` | `NEUS2_MESH_COLOR_QUERY=camera` queries vertex colors along the current camera's rays; unset or `radial` keeps upstream | upstream's radial `normalize(pos − 0.5)` views most vertices from behind, so mesh colors wash out or darken although renders match the photos |
 | — | `prepare.py`, `train.py`, `extract_mesh.py`, `render.py`, `scene_io.py`, `ngp_session.py` | first-party files | the stage scripts above |
 
 Built with `cuda/13.0.2`, gcc 12.2, `TCNN_CUDA_ARCHITECTURES=120` (2026-11-26); CUTLASS 2.10 compiles

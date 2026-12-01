@@ -5,6 +5,7 @@ then the same connected-component clean-up as 2DGS.
 """
 import argparse
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -24,6 +25,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--mc_res", type=int, default=1024, help="Marching-cubes grid per axis")
     parser.add_argument("--num_cluster", type=int, default=1,
                         help="Connected components to keep; 0 keeps every component")
+    parser.add_argument("--color_query", choices=("radial", "camera"), default="radial",
+                        help="Vertex-color query direction: upstream's outward radial, or from "
+                             "training camera 0 (accurate only where that camera sees the surface)")
     args = parser.parse_args(argv)
     args.model_path = args.model_path.resolve()
     return args
@@ -69,6 +73,10 @@ def main(argv=None) -> None:
                 f"{np.round(aabb.min, 4).tolist()}-{np.round(aabb.max, 4).tolist()}")
 
     start = time.monotonic()
+    os.environ["NEUS2_MESH_COLOR_QUERY"] = args.color_query
+    if args.color_query == "camera":
+        testbed.set_camera_to_training_view(0)
+    logger.info(f"vertex colors queried along the {args.color_query} direction")
     # thresh 0 is the SDF zero level (upstream's m_mesh.thresh); the default is a NeRF density.
     data = testbed.compute_marching_cubes_mesh(resolution=[args.mc_res] * 3, thresh=0.0)
     vertices = scene_io.ngp_to_world(data["V"], norm["centre"], norm["radius"])
