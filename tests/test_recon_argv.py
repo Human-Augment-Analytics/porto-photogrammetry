@@ -543,7 +543,7 @@ def test_milo_fast_recipe_defaults():
 def test_milo_overrides_reach_train_and_extract():
     cfg = MiloConfig(extract="sdf", iterations=5000, densify_until_iter=3000, regularization_from_iter=2000,
                      eval=True, white_background=True, dense_gaussians=True,
-                     decoupled_appearance=True, extract="sdf", remove_oof_vertices=True,
+                     decoupled_appearance=True, remove_oof_vertices=True,
                      resolution=2)
     train, _, extract = (s.cmd for s in MiloBackend(cfg).stages(SCENE, OUT))
     for flag, value in (("--iterations", "5000"), ("--densify_until_iter", "3000"),
