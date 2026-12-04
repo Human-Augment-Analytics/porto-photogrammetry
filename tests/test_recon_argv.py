@@ -698,3 +698,143 @@ def test_milo_tsdf_default_resolution():
     cmd = backend.stages(SCENE, OUT)[-1].cmd
     assert cmd[cmd.index("--mesh_res") + 1] == "4096"
     assert backend.mesh_path(OUT) == OUT / "mesh_regular_tsdf_res4096_post.ply"
+
+
+def test_surflo_argv_and_mesh_path(tmp_path):
+    from augenblick.reconstruction.surflo import SurfloBackend, SurfloConfig
+
+    backend = SurfloBackend(SurfloConfig(
+        surflo_dir="/surflo", python="/env/bin/python", ckpt="/ckpt/surflo_v0.pt",
+        preset="minimal", n_images=24))
+    out = tmp_path / "out"
+    export, = backend.stages(Scene(out), out)  # no staged masks: no filter stage
+    assert export.cmd == [
+        "/env/bin/python", str(REPO_ROOT / "scripts" / "surflo_export.py"),
+        "--surflo-dir", "/surflo", "--ckpt", "/ckpt/surflo_v0.pt",
+        "--images", str(out / "scene"), "--out", str(out / "surflo"),
+        "--preset", "minimal", "--n-images", "24",
+        "--num-query-points", "100000", "--seed", "42",
+    ]
+    assert backend.mesh_path(out) == out / "surflo" / "mesh.ply"
+    assert backend.test_renders_root(out) is None
+
+    (out / "scene_masks").mkdir(parents=True)
+    export, clean = backend.stages(Scene(out), out)
+    assert clean.cmd == [
+        "/env/bin/python", str(REPO_ROOT / "scripts" / "surflo_clean.py"),
+        "--run", str(out / "surflo"), "--masks", str(out / "scene_masks"), "--min-support", "0.9",
+    ]
+    assert backend.mesh_path(out) == out / "surflo" / "mesh_clean.ply"
+    unfiltered = SurfloBackend(SurfloConfig(mask_filter=False))
+    assert len(unfiltered.stages(Scene(out), out)) == 1
+    assert unfiltered.mesh_path(out) == out / "surflo" / "mesh.ply"
+    assert (REPO_ROOT / "scripts" / "surflo_export.py").is_file()
+    assert (REPO_ROOT / "scripts" / "surflo_clean.py").is_file()
+
+
+def test_surflo_defaults_are_the_input_that_worked():
+    from augenblick.reconstruction.surflo import SurfloConfig
+
+    c = SurfloConfig()
+    assert (c.crop, c.crop_pad, c.mask_filter) == ("pad", 0.15, True)
+
+
+def test_surflo_default_staging_pads_images_and_masks_and_guards_reuse(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from augenblick.reconstruction.surflo import SurfloBackend, SurfloConfig
+
+    scene = tmp_path / "in"
+    (scene / "images").mkdir(parents=True)
+    (scene / "masks").mkdir()
+    Image.fromarray(np.full((40, 60, 3), 200, np.uint8)).save(scene / "images" / "a.jpg")
+    mask = np.zeros((40, 60), np.uint8)
+    mask[10:20, 5:25] = 255
+    Image.fromarray(mask).save(scene / "masks" / "a.png")
+    out = tmp_path / "out"
+    SurfloBackend(SurfloConfig(n_images=0)).prepare(Scene(scene), out)
+    assert Image.open(out / "scene" / "a.jpg").size == (78, 52)  # 15% added on every side
+    staged_mask = np.asarray(Image.open(out / "scene_masks" / "a.png"))
+    assert staged_mask.shape == (52, 78) and (staged_mask > 127).sum() == 10 * 20
+    assert staged_mask[16:26, 14:34].min() == 255  # shifted by the border, nothing else
+    SurfloBackend(SurfloConfig(n_images=0)).prepare(Scene(scene), out)  # same settings: reused
+    with pytest.raises(SceneError, match="staged with"):
+        SurfloBackend(SurfloConfig(crop="none", n_images=0)).prepare(Scene(scene), out)
+
+
+def test_surflo_all_images_and_validate_needs_no_sparse(tmp_path):
+    from augenblick.reconstruction.surflo import SurfloBackend, SurfloConfig
+
+    backend = SurfloBackend(SurfloConfig(n_images=0))
+    cmd = backend.stages(SCENE, OUT)[0].cmd
+    assert cmd[cmd.index("--n-images") + 1] == "0"
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "a.jpg").write_bytes(b"x")
+    backend.validate(Scene(tmp_path))  # no sparse/0: must not raise
+
+
+def test_surflo_prepare_composites_mask_and_honours_split(tmp_path):
+    import json
+
+    import numpy as np
+    from PIL import Image
+
+    from augenblick.reconstruction.surflo import SurfloBackend, SurfloConfig
+
+    scene = tmp_path / "scene_in"
+    (scene / "images").mkdir(parents=True)
+    (scene / "masks").mkdir()
+    for stem in ("a", "b"):
+        Image.fromarray(np.full((4, 4, 3), 200, np.uint8)).save(scene / "images" / f"{stem}.jpg")
+        mask = np.zeros((4, 4), np.uint8)
+        mask[:, :2] = 255
+        Image.fromarray(mask).save(scene / "masks" / f"{stem}.png")
+    (scene / "split.json").write_text(json.dumps({"train": ["a"], "test": ["b"]}))
+
+    out = tmp_path / "out"
+    prepared = SurfloBackend(SurfloConfig(background=10, crop="none", n_images=0)).prepare(Scene(scene), out)
+    assert sorted(p.name for p in (out / "scene").iterdir()) == ["a.jpg"]
+    px = np.asarray(Image.open(out / "scene" / "a.jpg"))
+    assert px[0, 0, 0] > 150 and px[0, 3, 0] < 60  # specimen kept, background replaced
+    assert prepared.root == out
+
+
+def test_surflo_bbox_crop_is_square_and_centred_on_mask():
+    import numpy as np
+    from PIL import Image
+
+    from augenblick.reconstruction.surflo_staging import stage_image
+
+    img = Image.fromarray(np.full((100, 200, 3), 200, np.uint8))
+    mask = np.zeros((100, 200), np.uint8)
+    mask[40:60, 150:190] = 255  # 20 x 40 specimen, near the right edge
+    mask_img = Image.fromarray(mask)
+
+    full = stage_image(img, mask_img, background=10)
+    assert full.size == (200, 100)
+    cropped = stage_image(img, mask_img, background=10, crop="bbox", pad=0.1)
+    assert cropped.size[0] == cropped.size[1] == 48  # 40 px long side * (1 + 2 * 0.1)
+    arr = np.asarray(cropped)
+    assert (arr[..., 0] == 200).sum() == 20 * 40  # whole specimen kept, nothing else
+    assert arr[0, 0, 0] == 10
+
+
+def test_surflo_center_crop_gives_every_view_the_same_size(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from augenblick.reconstruction.surflo import SurfloBackend, SurfloConfig
+
+    scene = tmp_path / "in"
+    (scene / "images").mkdir(parents=True)
+    (scene / "masks").mkdir()
+    for stem, x in (("a", 20), ("b", 60)):
+        Image.fromarray(np.full((60, 100, 3), 200, np.uint8)).save(scene / "images" / f"{stem}.jpg")
+        mask = np.zeros((60, 100), np.uint8)
+        mask[25:35, x:x + 10] = 255
+        Image.fromarray(mask).save(scene / "masks" / f"{stem}.png")
+    out = tmp_path / "out"
+    SurfloBackend(SurfloConfig(crop="center", crop_pad=0.0, n_images=0)).prepare(Scene(scene), out)
+    sizes = {Image.open(p).size for p in (out / "scene").iterdir()}
+    assert len(sizes) == 1 and sizes.pop() == (60, 10)  # reaches 30 px left of centre, so 60 wide
