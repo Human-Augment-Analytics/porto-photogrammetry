@@ -28,6 +28,10 @@ class Neus2Config(EvalParams, ResolutionParams):
     ek_loss_weight: float = field(default=0.01, metadata={"help": "Eikonal loss weight"})
     mask_loss_weight: float = field(default=0.0, metadata={
         "help": "Mask BCE weight; 0 relies on alpha compositing, which already supervises the mask"})
+    log2_hashmap_size: int = field(default=22, metadata={"help": "Hash-table entries per grid level"})
+    n_levels: int = field(default=14, metadata={"help": "Hash-grid levels"})
+    top_resolution: int = field(default=2048, metadata={
+        "help": "Finest hash-grid level's resolution across the bounding sphere's diameter"})
     mc_res: int = field(default=1024, metadata={
         "help": "Marching-cubes grid per axis (upstream default 512)"})
     num_cluster: int = field(default=1, metadata={
@@ -97,7 +101,9 @@ class Neus2Backend(SubprocessBackend):
             Stage("NeuS2 training", [
                 py, str(lib / "train.py"), "-m", str(output_dir), "--n_steps", str(c.n_steps),
                 "--ek_loss_weight", str(c.ek_loss_weight),
-                "--mask_loss_weight", str(c.mask_loss_weight)]),
+                "--mask_loss_weight", str(c.mask_loss_weight),
+                "--log2_hashmap_size", str(c.log2_hashmap_size), "--n_levels", str(c.n_levels),
+                "--top_resolution", str(c.top_resolution)]),
             Stage("Mesh extraction", [
                 py, str(lib / "extract_mesh.py"), "-m", str(output_dir),
                 "--n_steps", str(c.n_steps), "--mc_res", str(c.mc_res),

@@ -180,6 +180,25 @@ def test_script_defaults_match_config():
                 assert value == defaults[key], (name, key)
 
 
+def test_network_config_defaults_reproduce_dtu_and_overrides_apply():
+    train = load("train")
+    dtu = scene_io.read_json(scene_io.NETWORK_CONFIG)
+    c = Neus2Config()
+    default = train.network_config(c.n_steps, c.ek_loss_weight, c.mask_loss_weight,
+                                   c.log2_hashmap_size, c.n_levels, c.top_resolution)
+    assert default["encoding"] == {**dtu["encoding"], "log2_hashmap_size": 22}
+    bigger = train.network_config(c.n_steps, c.ek_loss_weight, c.mask_loss_weight, 22, 16, 4096)
+    assert {k: bigger["encoding"][k] for k in ("log2_hashmap_size", "n_levels", "top_resolution")} \
+        == {"log2_hashmap_size": 22, "n_levels": 16, "top_resolution": 4096}
+    assert scene_io.read_json(scene_io.NETWORK_CONFIG) == dtu
+
+
+@pytest.mark.parametrize("grid", [(0, 14, 2048), (19, 1, 2048), (19, 14, 16)])
+def test_network_config_rejects_unbuildable_grid(grid):
+    with pytest.raises(SceneError, match="hash grid"):
+        load("train").network_config(30000, 0.01, 0.0, *grid)
+
+
 @pytest.mark.parametrize("name", ["train", "extract_mesh"])
 def test_pyngp_scripts_refuse_the_wrong_cwd(tmp_path, name):
     out = tmp_path / "out"
