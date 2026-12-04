@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import itertools
+import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -147,9 +149,49 @@ def _symmetric_chamfer(a: np.ndarray, b: np.ndarray) -> float:
                   + cKDTree(a).query(b, workers=-1)[0].mean())
 
 
+def validate_transform(transform: Transform, *, rigid: bool = False) -> Transform:
+    """Reject non-finite, reflected or malformed pose initializations."""
+    rotation = np.asarray(transform.rotation, dtype=float)
+    translation = np.asarray(transform.translation, dtype=float)
+    scale = float(transform.scale)
+    if (rotation.shape != (3, 3) or translation.shape != (3,)
+            or not np.isfinite(rotation).all() or not np.isfinite(translation).all()
+            or not np.isfinite(scale) or scale <= 0):
+        raise ValueError("initial transform must be a finite positive similarity")
+    if (not np.allclose(rotation.T @ rotation, np.eye(3), rtol=0, atol=1e-6)
+            or not np.isclose(np.linalg.det(rotation), 1.0, rtol=0, atol=1e-6)):
+        raise ValueError("initial transform rotation must be proper and orthonormal")
+    if rigid and not np.isclose(scale, 1.0, rtol=0, atol=1e-12):
+        raise ValueError("rigid registration requires unit-scale initial transforms")
+    return Transform(scale, rotation.copy(), translation.copy())
+
+
+def load_initial_transforms(path: Path, source: Path, reference: Path,
+                            *, scale_ours: float = 1.0) -> list[Transform]:
+    """Load poses bound to the exact input files and source-coordinate scale."""
+    payload = json.loads(Path(path).read_text())
+    for key, file in (("source_sha256", source), ("reference_sha256", reference)):
+        digest = hashlib.sha256()
+        with Path(file).open("rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        if payload.get(key) != digest.hexdigest():
+            raise ValueError(f"initial transform {key} does not match {file}")
+    if payload.get("scale_ours", 1.0) != scale_ours:
+        raise ValueError("initial transforms use a different --scale-ours gauge")
+    entries = payload.get("transforms")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("initial transforms must contain a nonempty transforms list")
+    return [validate_transform(Transform(entry["scale"], np.asarray(entry["rotation"]),
+                                         np.asarray(entry["translation"])))
+            for entry in entries]
+
+
 def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
-                  seed: int = 0) -> Transform:
-    """Register src onto dst by multi-start PCA initialisation followed by trimmed ICP."""
+                  seed: int = 0, initial_transforms=(), diagnostics: dict | None = None) -> Transform:
+    """Keep the best PCA or supplied initial/refined pose under one objective."""
+    initial_transforms = tuple(validate_transform(t, rigid=rigid)
+                               for t in initial_transforms)
     with_scale = not rigid
     best_score, best = np.inf, None
     dst_reference = _subsample(_decruft(dst, 100.0), ICP_SAMPLES, seed)
@@ -192,6 +234,36 @@ def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
             if score_value < best_score:
                 best_score, best = score_value, candidate
 
+    if diagnostics is not None:
+        diagnostics.update(
+            pca_objective=float(best_score), selected_candidate="pca",
+            pca_transform=({"scale": best.scale, "rotation": best.rotation.tolist(),
+                            "translation": best.translation.tolist()} if best else None))
+
+    # Supplied poses are additional candidates, never a replacement for the PCA
+    # search. ICP optimizes trimmed one-way distances and can worsen the full
+    # symmetric objective, so retain the unrefined candidate as well.
+    if initial_transforms:
+        dst_norm, centre, radius = _normalise(dst_reference, with_scale)
+        tree = cKDTree(dst_norm)
+        for index, initial in enumerate(initial_transforms):
+            scale, rotation, translation = _icp(
+                (initial.apply(src_scoring) - centre) / radius,
+                tree, dst_norm, with_scale)
+            refined = Transform(
+                float(scale * initial.scale), rotation @ initial.rotation,
+                radius * translation + centre
+                + scale * rotation @ (initial.translation - centre))
+            for kind, candidate in (("initial", initial), ("refined", refined)):
+                score_value = _symmetric_chamfer(
+                    dst_reference, candidate.apply(src_scoring))
+                if score_value < best_score:
+                    best_score, best = score_value, candidate
+                    if diagnostics is not None:
+                        diagnostics["selected_candidate"] = f"{kind}:{index}"
+
+    if diagnostics is not None:
+        diagnostics["selected_objective"] = float(best_score)
     if best is None:  # pragma: no cover - only reachable with empty input
         raise ValueError("registration produced no candidate")
     logger.debug(f"registered with scale {best.scale:.6f}, chamfer {best_score:.6g}")
@@ -297,6 +369,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Fit rotation and translation only, leaving scale at 1.0. Use "
                              "when the reconstruction already carries metric scale; a "
                              "similarity fit would otherwise absorb the scale error")
+    parser.add_argument("--initial-transforms", type=Path,
+                        help="Additional poses bound to input SHA256 hashes; both initial "
+                             "and ICP-refined candidates compete with the PCA search")
     parser.add_argument("--no-align", action="store_true",
                         help="Skip registration, for meshes already in a common frame")
     parser.add_argument("-n", "--samples", type=int, default=DEFAULT_SAMPLES)
@@ -312,6 +387,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json-out", type=Path)
     args = parser.parse_args(argv)
 
+    if args.no_align and args.initial_transforms:
+        parser.error("--initial-transforms cannot be combined with --no-align")
+    initials = (load_initial_transforms(args.initial_transforms, args.ours, args.reference,
+                                        scale_ours=args.scale_ours)
+                if args.initial_transforms else [])
+    initials = [validate_transform(t, rigid=args.rigid) for t in initials]
+
     ours_mesh = load_mesh(args.ours)
     reference_mesh = load_mesh(args.reference)
     if args.scale_ours != 1.0:
@@ -321,10 +403,13 @@ def main(argv: list[str] | None = None) -> int:
     diag = float(np.linalg.norm(reference_vertices.max(axis=0) - reference_vertices.min(axis=0)))
 
     transform = None
+    registration_diagnostics = {}
     if not args.no_align:
-        transform = fit_transform(sample_surface(ours_mesh, ICP_SAMPLES, seed=0),
-                                  sample_surface(reference_mesh, ICP_SAMPLES, seed=0),
-                                  rigid=args.rigid)
+        registration_source = sample_surface(ours_mesh, ICP_SAMPLES, seed=0)
+        registration_reference = sample_surface(reference_mesh, ICP_SAMPLES, seed=0)
+        transform = fit_transform(registration_source, registration_reference,
+                                  rigid=args.rigid, initial_transforms=initials,
+                                  diagnostics=registration_diagnostics)
 
     runs = []
     for seed in args.seeds:
@@ -349,6 +434,17 @@ def main(argv: list[str] | None = None) -> int:
                   registration=("none" if args.no_align else
                                 ("rigid" if args.rigid else "similarity")),
                   scale=(transform.scale if transform is not None else 1.0))
+
+    result["registration_diagnostics"] = registration_diagnostics
+    result["initial_transforms_sha256"] = (
+        hashlib.sha256(args.initial_transforms.read_bytes()).hexdigest()
+        if args.initial_transforms else None)
+    result["registration_transform"] = (
+        {"scale": transform.scale, "rotation": transform.rotation.tolist(),
+         "translation": transform.translation.tolist()} if transform else None)
+    result["registration_objective"] = (
+        _symmetric_chamfer(registration_reference, transform.apply(registration_source))
+        if transform else None)
 
     print(f"{args.label or args.ours.name}: "
           f"acc {result['accuracy_mean_pct']:.3f}%  "
