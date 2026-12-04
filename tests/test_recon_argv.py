@@ -520,6 +520,16 @@ def test_milo_argv():
     assert backend.backend_dir == MILO and backend.use_cwd
 
 
+def test_milo_sdf_switches_script_and_mesh_path():
+    backend = MiloBackend(MiloConfig(extract="sdf"))
+    assert backend.stages(SCENE, OUT)[-1].cmd == [
+        sys.executable, str(MILO_SDF_SCRIPT), "-m", "/out",
+        "--iteration", "30000", "--rasterizer", "radegs", "--config", "default_dtu",
+        "--imp_metric", "indoor", "--refine_iter", "1000",
+    ]
+    assert backend.mesh_path(OUT) == OUT / "mesh_learnable_sdf.ply"
+
+
 def test_milo_fast_recipe_defaults():
     train, extract = (s.cmd for s in MiloBackend(MiloConfig(densification="fast", extract="sdf")).stages(SCENE, OUT))
     assert train[1] == str(MILO_TRAIN_FAST_SCRIPT)
@@ -533,7 +543,8 @@ def test_milo_fast_recipe_defaults():
 def test_milo_overrides_reach_train_and_extract():
     cfg = MiloConfig(extract="sdf", iterations=5000, densify_until_iter=3000, regularization_from_iter=2000,
                      eval=True, white_background=True, dense_gaussians=True,
-                     decoupled_appearance=True, remove_oof_vertices=True, resolution=2)
+                     decoupled_appearance=True, remove_oof_vertices=True,
+                     resolution=2)
     train, _, extract = (s.cmd for s in MiloBackend(cfg).stages(SCENE, OUT))
     for flag, value in (("--iterations", "5000"), ("--densify_until_iter", "3000"),
                         ("--regularization_from_iter", "2000"), ("-r", "2")):
