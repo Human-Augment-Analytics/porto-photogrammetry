@@ -14,8 +14,13 @@ from augenblick.eval.scale import apply_scale
 
 logger = logging.getLogger(__name__)
 
-# Maximum camera-centre difference in model units.
-LINEAGE_TOLERANCE = 1e-9
+# Maximum camera-centre difference, as a fraction of the model's camera spread. Learned SfM
+# (VGGT, DVLT) writes float32-origin quaternions that are not exactly unit length, and pycolmap
+# and the splatting loaders turn them into centres differently: same model, ~1e-7 apart. A
+# re-run SfM lands 1e-3 or more apart, so this still separates the two cases.
+LINEAGE_TOLERANCE = 1e-5
+# Absolute floor in model units, for a model whose cameras have no spread.
+LINEAGE_FLOOR = 1e-9
 SCALE_KEY = "scale_mm_per_model_unit"
 
 
@@ -64,7 +69,11 @@ def camera_centres_agree(cameras_json: Path, model_dir: Path) -> tuple[bool, str
     if not shared:
         return False, f"no camera names in common ({len(model)} model, {len(splat)} splat)"
     worst = max(float(np.linalg.norm(model[k] - splat[k])) for k in shared)
-    return worst <= LINEAGE_TOLERANCE, f"{len(shared)} cameras, worst {worst:.3e}"
+    centres = np.stack([model[k] for k in shared])
+    spread = float(np.linalg.norm(centres.max(axis=0) - centres.min(axis=0)))
+    tolerance = max(LINEAGE_TOLERANCE * spread, LINEAGE_FLOOR)
+    return worst <= tolerance, (f"{len(shared)} cameras, worst {worst:.3e}, "
+                                f"tolerance {tolerance:.3e}")
 
 
 def published_factor(scale_json: Path) -> float | None:

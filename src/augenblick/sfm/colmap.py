@@ -1,6 +1,8 @@
 """Mask-restricted COLMAP SfM via pycolmap: extract, match, map, keep the best model."""
 import logging
 import os
+import shutil
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,10 +63,43 @@ class ColmapSfM(SfMMethod):
         mask_dir = scene.link_colmap_masks(out_dir / "masks_colmap")
         mask_path = str(mask_dir) if mask_dir else None
 
-        db_path = str(out_dir / "database.db")
-        if os.path.exists(db_path):
-            os.remove(db_path)
+        # SQLite memory-maps its WAL index (database.db-shm); on Lustre (/blue) that mapping
+        # can fault, killing extraction with SIGBUS inside OpenSqliteDatabase. Build the
+        # database on node-local disk and copy it to the output once mapping is done.
+        final_db = out_dir / "database.db"
+        for stale in (final_db, out_dir / "database.db-wal", out_dir / "database.db-shm"):
+            if stale.exists():
+                stale.unlink()
+        work = Path(tempfile.mkdtemp(prefix=f"{self.name}_db_", dir=os.environ.get("TMPDIR")))
+        db_path = str(work / "database.db")
+        try:
+            return self._reconstruct(pycolmap, scene, out_dir, db_path, mask_path, t0)
+        finally:
+            if os.path.exists(db_path):
+                shutil.copy2(db_path, final_db)
+            shutil.rmtree(work, ignore_errors=True)
 
+    def _drop_unsupported(self, reconstruction) -> None:
+        """Deregister frames whose images observe no 3D point.
+
+        Global positioning places such images with nothing constraining them (seen at 1e6
+        model units on a mandible). Splatting backends size their scene from the camera
+        spread, so one stray camera wrecks training. Incremental mapping never leaves any.
+        """
+        frames: dict[int, list] = {}
+        for image in reconstruction.images.values():
+            if image.has_pose:
+                frames.setdefault(image.frame_id, []).append(image)
+        bare = [frame_id for frame_id, images in frames.items()
+                if all(image.num_points3D == 0 for image in images)]
+        for frame_id in bare:
+            reconstruction.deregister_frame(frame_id)
+        if bare:
+            logger.warning(f"[{self.name}] dropped {len(bare)} frame(s) with no 3D points")
+
+    def _reconstruct(self, pycolmap, scene: Scene, out_dir: Path, db_path: str,
+                     mask_path: str | None, t0: float) -> SfMResult:
+        """Extract, match and map into db_path, writing the best model to out_dir/sparse/0."""
         ro = pycolmap.ImageReaderOptions()
         if mask_path:
             ro.mask_path = mask_path
@@ -98,6 +133,7 @@ class ColmapSfM(SfMMethod):
 
         best_id = max(recs, key=lambda k: recs[k].num_reg_images())
         best = recs[best_id]
+        self._drop_unsupported(best)
         logger.info(f"[{self.name}] best model {best_id}: {best.num_reg_images()} images, "
                     f"{best.num_points3D()} points")
 

@@ -117,6 +117,10 @@ case " $BACKENDS " in *" gw "*)
     build src/libs/gaussian_wrapping/submodules/diff-gaussian-rasterization-ms
     build src/libs/gaussian_wrapping/submodules/fused-ssim
     build src/libs/gaussian_wrapping/submodules/warp-patch-ncc
+    # GW's GaussianModel imports SuGaR's simple_knn (distCUDA2); build it unless sugar did.
+    case " $BACKENDS " in *" sugar "*) ;; *)
+        build src/libs/sugar/gaussian_splatting/submodules/simple-knn ;;
+    esac
     ;;
 esac
 # MILo: its own RaDe-GS (renamed so it cannot replace SuGaR's diff_gaussian_rasterization) and
@@ -124,7 +128,7 @@ esac
 case " $BACKENDS " in *" milo "*)
     build src/libs/milo/submodules/diff-gaussian-rasterization-radegs
     build src/libs/milo/submodules/diff-gaussian-rasterization_gof
-    case " $BACKENDS " in *" sugar "*) ;; *)
+    case " $BACKENDS " in *" sugar "*|*" gw "*) ;; *)
         build src/libs/sugar/gaussian_splatting/submodules/simple-knn ;;
     esac
     case " $BACKENDS " in *" gw "*) ;; *)

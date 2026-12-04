@@ -1,5 +1,6 @@
 """Global mapping reuses the masked front end and preserves the scene contract."""
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -103,6 +104,7 @@ def test_global_result_preserves_masked_scene_contract(scene, api, tmp_path):
     small.num_reg_images.return_value = 1
     best.num_reg_images.return_value = 2
     best.num_points3D.return_value = 100
+    best.images = {}
     api.global_mapping.return_value = {0: small, 1: best}
     output = tmp_path / "output"
     result = GlomapSfM(ColmapConfig(max_image_size=1200)).run(scene, output)
@@ -119,3 +121,37 @@ def test_global_result_preserves_masked_scene_contract(scene, api, tmp_path):
     assert extraction.num_threads == 2 and extraction.max_image_size == 1200
     assert api.match_exhaustive.call_args.kwargs["matching_options"].num_threads == 2
     api.incremental_mapping.assert_not_called()
+
+def test_database_is_built_off_lustre_and_copied_out_even_on_failure(scene, api, tmp_path,
+                                                                     monkeypatch):
+    local = tmp_path / "node_local"
+    local.mkdir()
+    monkeypatch.setenv("TMPDIR", str(local))
+    output = tmp_path / "output"
+    output.mkdir()
+    for stale in ("database.db-wal", "database.db-shm"):
+        (output / stale).write_text("stale")
+    api.extract_features.side_effect = lambda db, *a, **k: Path(db).write_text("sqlite")
+    with pytest.raises(SceneError, match="GLOMAP_FAIL"):
+        GlomapSfM(ColmapConfig()).run(scene, output)
+    used = Path(api.extract_features.call_args.args[0])
+    assert local in used.parents and output not in used.parents
+    assert api.global_mapping.call_args.args[0] == str(used)
+    assert (output / "database.db").read_text() == "sqlite"
+    assert not (output / "database.db-wal").exists() and not (output / "database.db-shm").exists()
+    assert list(local.iterdir()) == []
+
+
+def test_frames_without_3d_points_are_dropped_before_writing(scene, api, tmp_path):
+    # GLOMAP places trackless images at arbitrary distances; GW sizes its scene from them.
+    def image(frame_id, points):
+        return SimpleNamespace(frame_id=frame_id, has_pose=True, num_points3D=points)
+    best = Mock()
+    best.images = {1: image(1, 300), 2: image(2, 0), 3: image(3, 0), 4: image(3, 50),
+                   5: SimpleNamespace(frame_id=5, has_pose=False, num_points3D=0)}
+    best.num_reg_images.return_value = 4
+    api.global_mapping.return_value = {0: best}
+    GlomapSfM(ColmapConfig()).run(scene, tmp_path / "output")
+    # Frame 3 keeps a supported image; the unposed image 5 is not registered to begin with.
+    assert [c.args for c in best.deregister_frame.call_args_list] == [(2,)]
+    best.write.assert_called_once()

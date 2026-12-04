@@ -1,0 +1,30 @@
+# HiPerGator SLURM profile on the arthur.porto-phenomics account; run from the experiment directory.
+# Partition/GPU requests come from each rule's slurm_extra. CPU rules default to hpg-milan:
+# the burst QOS (-b) has gpu=0 and, measured 2026-11-29, queued CPU jobs ~8 days.
+# The QOS caps cpu=30, gpu=3, mem=240G: two 14-CPU GPU jobs (2x96G) plus one <=2-CPU job fit; 4-CPU rules wait for a GPU job to end.
+cluster:
+  sbatch
+  --account=arthur.porto-phenomics
+  --qos=arthur.porto-phenomics
+  {resources.slurm_extra}
+  --job-name=bench-{rule}
+  --cpus-per-task={resources.cpus_per_task}
+  --mem={resources.mem_mb}
+  --time={resources.runtime}
+  --output=work/logs/{rule}-%j.out
+  --error=work/logs/{rule}-%j.err
+  --mail-type=NONE
+  --parsable
+cluster-status: status-sacct.sh
+cluster-cancel: scancel
+jobs: 4
+latency-wait: 60
+restart-times: 0
+keep-going: true
+printshellcmds: true
+rerun-incomplete: true
+default-resources:
+  - mem_mb=8000
+  - runtime=120
+  - cpus_per_task=2
+  - slurm_extra="--partition=hpg-milan"
