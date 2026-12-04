@@ -12,7 +12,7 @@ config.json                         specimen roster and experiment settings
 recipes.json                        scale-bar codes and known lengths
 inputs/{images,masks,gt_artec,realityscan}/
 sfm/                                COLMAP scenes
-2dgs/  pgsr/  gw/                    reconstruction outputs
+<backend>/<specimen>/               reconstruction outputs (2dgs/, pgsr/, gw/, ...)
 markers/  scales/  splits/           preprocessing outputs
 eval/<backend>/<specimen>/           metric meshes and geometry scores
 nvs/<backend>/<specimen>/            held-out image scores
@@ -30,16 +30,23 @@ The workflow reads `config.json` from the experiment directory.
 | `repo`, `toolkit` | Augenblick checkout and marker-detection toolkit paths |
 | `recipes` | Scale-bar recipe file; defaults to `recipes.json` |
 | `references` | Specimen names mapped to reference mesh filenames |
-| `backends` | Reconstruction methods: `2dgs`, `pgsr`, `gw` |
+| `backends` | Reconstruction methods: `2dgs`, `pgsr`, `gw`, `milo`, `geosvr`, `neus2`, `meshroom` |
 | `train` | Set to `true` to train models; otherwise evaluate existing meshes |
 | `split` | `null` for all views, `holdout:n` for every nth view, or `manual` |
 | `mesh_paths` | Optional overrides for each backend's mesh output path |
 
-The workflow has default mesh paths for 2DGS, PGSR and GW. Other registered methods
-need an explicit `mesh_paths` entry and a compatible `cameras.json` export for metric
-lineage checks. In particular, the GeoSVR wrapper does not currently export that file;
-its CLI support alone does not make it ready for this metric benchmark. The convenience
-launcher accepts only the three backends with built-in paths.
+The workflow has default mesh paths for 2DGS, PGSR, GW, MILo, GeoSVR, NeuS2 and
+Meshroom. Any other method needs an explicit `mesh_paths` entry and a compatible
+`cameras.json` export for the metric lineage check. The 3DGS-derived backends write
+that file natively. The GeoSVR and NeuS2 wrappers export it from the scene's COLMAP
+model. Meshroom geometry needs a basis conversion before its lineage holds; see
+[nvs-protocol.md](nvs-protocol.md). The convenience launcher accepts the same seven
+backends. SuGaR is excluded because it cannot honour a split.
+
+NeuS2 has two extra requirements. Its `pyngp` module must be built into the
+configured Python environment. Every registered image must also have a mask, even
+in all-view trees without a split. Other backends need masks only when their mask
+loss is enabled.
 
 For a manual split, provide `splits_manual/<specimen>/split.json` with `train` and
 `test` lists of image stems. Validation rejects empty sets, overlapping views and
