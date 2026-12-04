@@ -37,6 +37,7 @@ or git history already records stay out. A fact about *the repo* goes in `MEMORY
 | [backend-2dgs.md](MEMORY/backend-2dgs.md) | 2DGS surfels, losses, TSDF/marching-cubes extraction |
 | [backend-pgsr.md](MEMORY/backend-pgsr.md) | PGSR planar Gaussians, multi-view losses, TSDF meshing |
 | [backend-gaussian-wrapping.md](MEMORY/backend-gaussian-wrapping.md) | GW three stages, components, CUDA submodule matrix |
+| [backend-surflo.md](MEMORY/backend-surflo.md) | Surflo feed-forward backend: images-only, mask compositing, own env, mesh frame |
 | [backend-geosvr.md](MEMORY/backend-geosvr.md) | GeoSVR sparse voxels, yacs CLI fixes, outputs, vendoring + local patches |
 | [backend-milo.md](MEMORY/backend-milo.md) | MILo mesh-in-the-loop: two recipes, extractors, shared GW/SuGaR builds, RaDe-GS rename, local patches |
 | [baseline-meshroom.md](MEMORY/baseline-meshroom.md) | Meshroom wrapper + reference runtimes |
