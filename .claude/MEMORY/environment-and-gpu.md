@@ -80,8 +80,9 @@ torch/CUDA drift that constrains the other extensions does not touch it. On the 
 - **A failed build only warns** (`WARN: NeuS2 pyngp build failed`), so setup still exits 0. It
   surfaces later as `validate()` rejecting `recon neus2` ("needs the pyngp module"). Check
   `python -c 'import pyngp'` after any setup run with `BACKENDS=neus2`.
-- As of 2026-11-26 `pyngp` is only in the test clone `augenblick_rtx_pro_6000_neus2`, not
-  production; promoting it is a copy of the verified `.so` (plan step 10).
+- Since 2026-12-04 `pyngp` is in production `augenblick_rtx_pro_6000`, built in place by arm 8b
+  (`Release`, from the trimmed tree; job 54233990). The earlier test clone
+  `augenblick_rtx_pro_6000_neus2` no longer exists. `augenblick_b200` has no `pyngp`.
 
 ### Cloning an env for a risky install
 

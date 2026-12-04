@@ -99,13 +99,19 @@ is the full set of local divergences.
 (`dlss`, `glfw`, `gl3w`, imgui and imguizmo sources); fmt; CUTLASS sources, tests and examples;
 Eigen outside `Eigen/`. A later pass also dropped what the headless build never compiles:
 `src/dlss.cu`, `src/rotation.cu`, `src/optix/` and `cmake/` (OptiX only speeds SDF mode, not
-NeRF mode), tcnn's torch `bindings/` and `stbi_wrapper`, and the tests, CI, docs and examples of
+NeRF mode), tcnn's torch `bindings/`, `stbi_wrapper` and its unreferenced `dependencies/stbi/`
+(everything includes `dependencies/stb_image/`), the top-level `dependencies/pybind11_json/`
+(byte-identical to tcnn's copy, which wins on the include path), pybind11's packaging/dev scripts
+in `tools/` (its CMake reads none of them), and the tests, CI, docs and examples of
 args, tinyexr, tinyobjloader, tinylogger, filesystem and pybind11. **Kept as headers only:**
 `imgui.h`, `imconfig.h`, `ImGuizmo.h` (`camera_path.cu` includes them with the GUI off), `args.hxx`
 (the `testbed` target), and from Eigen's `unsupported/` only `MatrixFunctions` and its sources
 (`common_device.cu`). CUTLASS and the rest of Eigen are cut to the headers `nvcc -M` reports
 across all 27 compiled sources (identical for `TCNN_MIN_GPU_ARCH` 70 and 120), except Eigen's
-`Core/arch/`, kept whole because the host CPU (SSE/AVX vs NEON) picks from it. If a new include
+`Core/arch/`, where the host CPU picks the SIMD backend: `SSE`, `AVX`, `AVX512`, `NEON`, `Default`
+and `GPU` stay whole (an x86 build without `-march` reads only SSE; other flags or an ARM host read
+the rest). `AltiVec`, `MSA`, `ZVector`, `SVE`, `SYCL` and `HIP` are dropped: Eigen includes them only
+for PowerPC, MIPS, IBM Z, SYCL, HIP, or SVE opted in via `EIGEN_ARM64_USE_SVE`. If a new include
 breaks the build, restore the missing header from the pinned upstream commit.
 
 **Local patches**, each marked `LOCAL PATCH (augenblick)`; re-apply all of them on any resync.
