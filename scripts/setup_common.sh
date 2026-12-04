@@ -167,7 +167,7 @@ case " $BACKENDS " in *" neus2 "*)
     # Per-env build dir: the checkout is shared by every env, and the build is arch-specific.
     NEUS2_BUILD="${CONDA_PREFIX:?activate the env first}/var/augenblick/neus2-build"
     ( TCNN_CUDA_ARCHITECTURES="${GPU_ARCH/./}" cmake -S src/libs/neus2 -B "$NEUS2_BUILD" \
-          -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNGP_BUILD_WITH_GUI=OFF -DNGP_BUILD_WITH_VULKAN=OFF \
+          -DCMAKE_BUILD_TYPE=Release -DNGP_BUILD_WITH_GUI=OFF -DNGP_BUILD_WITH_VULKAN=OFF \
           -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DPython_EXECUTABLE="$(command -v python)" \
       && cmake --build "$NEUS2_BUILD" --target pyngp -j "${SLURM_CPUS_PER_TASK:-8}" \
       && cp "$NEUS2_BUILD"/pyngp*.so "$(python -c 'import sysconfig;print(sysconfig.get_paths()["platlib"])')/"

@@ -97,8 +97,16 @@ is the full set of local divergences.
 
 **Dropped:** `scripts/`, `tools/`, `docs/`, `AnacondaBat.bat`, `requirements.txt`; the GUI deps
 (`dlss`, `glfw`, `gl3w`, imgui and imguizmo sources); fmt; CUTLASS sources, tests and examples;
-Eigen outside `Eigen/` and `unsupported/`. **Kept as headers only:** `imgui.h`, `imconfig.h`,
-`ImGuizmo.h`, because `camera_path.h` includes them with the GUI off.
+Eigen outside `Eigen/`. A later pass also dropped what the headless build never compiles:
+`src/dlss.cu`, `src/rotation.cu`, `src/optix/` and `cmake/` (OptiX only speeds SDF mode, not
+NeRF mode), tcnn's torch `bindings/` and `stbi_wrapper`, and the tests, CI, docs and examples of
+args, tinyexr, tinyobjloader, tinylogger, filesystem and pybind11. **Kept as headers only:**
+`imgui.h`, `imconfig.h`, `ImGuizmo.h` (`camera_path.cu` includes them with the GUI off), `args.hxx`
+(the `testbed` target), and from Eigen's `unsupported/` only `MatrixFunctions` and its sources
+(`common_device.cu`). CUTLASS and the rest of Eigen are cut to the headers `nvcc -M` reports
+across all 27 compiled sources (identical for `TCNN_MIN_GPU_ARCH` 70 and 120), except Eigen's
+`Core/arch/`, kept whole because the host CPU (SSE/AVX vs NEON) picks from it. If a new include
+breaks the build, restore the missing header from the pinned upstream commit.
 
 **Local patches**, each marked `LOCAL PATCH (augenblick)`; re-apply all of them on any resync.
 `tests/test_neus2_backend.py::test_neus2_patches_present` fails if one is lost.
@@ -106,7 +114,7 @@ Eigen outside `Eigen/` and `unsupported/`. **Kept as headers only:** `imgui.h`, 
 | # | Where | Change | Why |
 |---|---|---|---|
 | 2a | `CMakeLists.txt`, `dependencies/neus2_tcnn/CMakeLists.txt` | C++/CUDA standard 14 → 17 | CUDA 13's CCCL requires C++17 |
-| 2b | same two files | glfw check only with the GUI; CUTLASS check looks for `include/cutlass/cutlass.h` | both were unconditional and need the dropped sources |
+| 2b | same two files | GUI, Vulkan/DLSS and OptiX blocks removed, and turning one `ON` is a configure error; CUTLASS check looks for `include/cutlass/cutlass.h` | they need the dropped sources |
 | 2c | `neus2_tcnn/CMakeLists.txt` | dropped the `/opt/cuda` hard-code and its `cublasLt` lookup | nothing links `cublasLt` |
 | 2d | `dependencies/pybind11/` | upstream pybind11 v2.13.6 (trimmed) replaces 2.7 | 2.7 reads numpy 1's `PyArray_Descr`; the env is numpy 2.2.6 |
 | 2e | `CMakeLists.txt` | `set(PYBIND11_FINDPYTHON ON)` before `add_subdirectory(pybind11)` | otherwise pybind11's legacy search links `/usr/lib64/libpython3.9.so` |

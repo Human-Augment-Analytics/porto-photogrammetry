@@ -68,7 +68,7 @@ compute capability.
 
 `BACKENDS=neus2` (arm 8b of `setup_common.sh`, non-fatal like tetra) configures `src/libs/neus2`
 into `$CONDA_PREFIX/var/augenblick/neus2-build` with `TCNN_CUDA_ARCHITECTURES=${GPU_ARCH/./}`,
-builds only the `pyngp` target and copies `pyngp*.so` into site-packages. Out of tree because the
+builds only the `pyngp` target (`Release`) and copies `pyngp*.so` into site-packages. Out of tree because the
 checkout is shared by every env and the build is arch-specific. `pyngp` links no torch, so the
 torch/CUDA drift that constrains the other extensions does not touch it. On the rtx6000 env
 (`cuda/13.0.2`, gcc 12.2, `cmake/3.30.5`) a cold build takes ~3 min on 16 CPUs.
@@ -77,6 +77,9 @@ torch/CUDA drift that constrains the other extensions does not touch it. On the 
   `PyArray_Descr` layout and can return wrong strides silently. The vendored copy is 2.13.6.
 - **`PYBIND11_FINDPYTHON ON`** is patched in; without it pybind11 2.13 linked
   `/usr/lib64/libpython3.9.so` although CMake had found the env's 3.10.
+- **A failed build only warns** (`WARN: NeuS2 pyngp build failed`), so setup still exits 0. It
+  surfaces later as `validate()` rejecting `recon neus2` ("needs the pyngp module"). Check
+  `python -c 'import pyngp'` after any setup run with `BACKENDS=neus2`.
 - As of 2026-11-26 `pyngp` is only in the test clone `augenblick_rtx_pro_6000_neus2`, not
   production; promoting it is a copy of the verified `.so` (plan step 10).
 

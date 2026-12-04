@@ -114,7 +114,8 @@ def test_neus2_patches_present():
     tcnn = (LIB / "dependencies" / "neus2_tcnn" / "CMakeLists.txt").read_text()
     for text in (root, tcnn):
         assert "set(CMAKE_CXX_STANDARD 17)" in text and "set(CMAKE_CUDA_STANDARD 17)" in text
-    assert 'if (NGP_BUILD_WITH_GUI AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/dependencies/glfw' in root
+    assert "foreach (opt NGP_BUILD_WITH_GUI NGP_BUILD_WITH_VULKAN NGP_BUILD_WITH_OPTIX)" in root
+    assert "add_subdirectory(dependencies/glfw)" not in root and "optix_program" not in root
     assert "set(PYBIND11_FINDPYTHON ON)" in root
     assert "dependencies/cutlass/include/cutlass/cutlass.h" in tcnn
     assert "CUDA_TOOLKIT_ROOT_DIR /opt/cuda" not in tcnn and "find_library(" not in tcnn
