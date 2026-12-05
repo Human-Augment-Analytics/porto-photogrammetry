@@ -40,3 +40,12 @@ natsort==8.4.0
 pytorch-msssim==1.0.0
 imageio-ffmpeg==0.6.0
 transformers==5.17.0
+# GLUEMAP (src/libs/gluemap @ adc9e4b, trimmed to the SfM path; vggt backbone).
+# Ceres/METIS come from conda and pygluemap is built in setup_common.sh stage 8c.
+pyceres==2.6
+faiss-cpu==1.13.2
+imagesize==2.0.0
+pytorch-lightning==2.6.6
+torchmetrics==1.9.0
+lightning-utilities==0.15.3
+pytorch-metric-learning==2.9.0

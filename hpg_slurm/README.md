@@ -13,6 +13,7 @@ MASK_METHOD=rembg sbatch hpg_slurm/mask.sbatch
 sbatch hpg_slurm/vggt_sfm.sbatch
 sbatch hpg_slurm/vggt_ba_sfm.sbatch
 sbatch hpg_slurm/dvlt_sfm.sbatch                # RTX only
+sbatch hpg_slurm/gluemap_sfm.sbatch             # B200 only (defaults GPU=b200, hpg-b200)
 sbatch hpg_slurm/colmap_sfm.sbatch
 SFM=colmap sbatch hpg_slurm/turntable_sfm.sbatch
 SFM=colmap sbatch hpg_slurm/hull_sfm.sbatch
@@ -35,7 +36,7 @@ empty. `turntable_sfm.sbatch` and `hull_sfm.sbatch` take `SFM=colmap|vggt|vggt_b
 `colmap`) and run that SfM first if its output is missing. Scenes are sorted, so an array index
 maps to the same scene across submissions. Extra flags are forwarded to the `augenblick` CLI.
 
-`vggt_sfm`, `vggt_ba_sfm` and `dvlt_sfm` take `SFM_TAG=` (default `vggt`, `vggt_ba`, `dvlt`),
+`vggt_sfm`, `vggt_ba_sfm`, `dvlt_sfm` and `gluemap_sfm` take `SFM_TAG=` (default `vggt`, `vggt_ba`, `dvlt`, `gluemap`),
 which names the output dir and the timing method, so runs with different flags coexist:
 
 ```bash
@@ -44,6 +45,9 @@ BACKEND=2dgs SFM=vggt-p50 sbatch hpg_slurm/recon.sbatch
 ```
 
 `dvlt_sfm.sbatch` runs only with `GPU=rtx6000`: the B200 env does not carry DVLT.
+`gluemap_sfm.sbatch` is the reverse: GLUEMAP is built only into `augenblick_b200`, so the job
+sets `GPU=b200` itself and asks for `hpg-b200`; any other env exits 2 with `GLUEMAP_UNAVAILABLE`.
+Downstream recon on the B200 env is `BACKEND=gw`.
 
 `mask.sbatch` produces the silhouettes the hull and masked-COLMAP paths need, writing a
 scene-shaped `images/` + `masks/` pair the SfM jobs consume directly. Output goes to
@@ -75,6 +79,7 @@ For anything not covered, copy `template.sbatch` and edit its command block.
 | `vggt_sfm.sbatch` | VGGT -> COLMAP, one array task per scene |
 | `vggt_ba_sfm.sbatch` | Same with `--use_ba`; writes `<scene>/vggt_ba` |
 | `dvlt_sfm.sbatch` | DVLT -> COLMAP (feed-forward, no BA), one array task per scene; RTX env only |
+| `gluemap_sfm.sbatch` | GLUEMAP (vggt backbone) -> COLMAP, one array task per scene; B200 env only |
 | `colmap_sfm.sbatch` | Masked COLMAP SfM |
 | `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
 | `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
@@ -168,7 +173,7 @@ method,scene,gpu,n_images,seconds,exit_code,note,jobid,node,finished
 `HOST_OOM`, `KILLED_OR_TIMEOUT` or `FAILED`. The `gpu` column records the hardware **actually
 allocated**, not the `GPU=` target — on a MIG node it reads `<model>_<profile>`.
 
-The `colmap`, `vggt`, `vggt_ba` and `dvlt` jobs also echo two machine-readable lines per task, for scraping a run summary
+The `colmap`, `vggt`, `vggt_ba`, `dvlt` and `gluemap` jobs also echo two machine-readable lines per task, for scraping a run summary
 out of the logs without re-reading the CSV:
 
 ```

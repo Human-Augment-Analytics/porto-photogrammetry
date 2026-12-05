@@ -2,7 +2,8 @@
 # Shared installer behind the per-GPU wrappers (setup_l40s/a100/b200.sh, auto_setup.sh).
 # Wrappers must export: GPU_LABEL, GPU_ARCH, CUDA_MODULE, TORCH_SPEC, TORCH_INDEX_URL,
 # NUMPY_GENERATION (1 or 2, matching the torch wheel's numpy C-ABI).
-# Optional: BACKENDS (default "sugar 2dgs pgsr gw geosvr milo"), SKIP_TETRA=1, PYTORCH3D_WHEEL=<url>.
+# Optional: BACKENDS (default "sugar 2dgs pgsr gw geosvr milo"), SKIP_TETRA=1, SKIP_GLUEMAP=1,
+# PYTORCH3D_WHEEL=<url>.
 set -euo pipefail
 
 : "${GPU_LABEL:?set by wrapper}"
@@ -164,6 +165,33 @@ case " $BACKENDS " in *" gw "*|*" milo "*)
     ;;
 esac
 
+# --- 8c. GLUEMAP's pygluemap (`sfm gluemap`; SKIP_GLUEMAP=1 skips) ----------------
+if [ "${SKIP_GLUEMAP:-0}" = "1" ]; then
+    echo "Skipping GLUEMAP (SKIP_GLUEMAP=1)."
+else
+    banner "8c/9 GLUEMAP pygluemap (Ceres, CPU)"
+    (
+      : "${CONDA_PREFIX:?activate the env first}"
+      CONDA="${CONDA_EXE:-conda}"
+      # Hold Eigen and Boost at whatever the env already has, so Ceres cannot move them.
+      held=()
+      for pkg in eigen eigen-abi libboost; do
+          v="$("$CONDA" list -p "$CONDA_PREFIX" "^$pkg\$" 2>/dev/null | awk '!/^#/ {print $2; exit}')"
+          [ -n "$v" ] && held+=("$pkg=$v")
+      done
+      echo "Holding: ${held[*]:-nothing (fresh env)}"
+      # cpugpl: CPU Ceres with SuiteSparse; not `compilers`, which sets CC/CXX env-wide.
+      "$CONDA" install -y -p "$CONDA_PREFIX" -c conda-forge \
+          "ceres-solver=2.2.0=cpugpl*" metis=5.1.0 "${held[@]}"
+      # Off sys.path, past the env's Eigen-5-incompatible 2.x; 3.0.x shares pyceres' internals ABI (v11).
+      GLUEMAP_DEPS="$CONDA_PREFIX/var/augenblick/gluemap-deps"
+      $PIP install --no-deps --upgrade --target "$GLUEMAP_DEPS/pybind11" "pybind11==3.0.2"
+      CMAKE_PREFIX_PATH="$CONDA_PREFIX" $PIP install --no-deps -e src/libs/gluemap \
+          -C build-dir="$CONDA_PREFIX/var/augenblick/gluemap-build" \
+          -C cmake.define.pybind11_DIR="$GLUEMAP_DEPS/pybind11/pybind11/share/cmake/pybind11"
+    ) || echo "WARN: GLUEMAP build failed (sfm gluemap unavailable; other methods fine)."
+fi
+
 # --- 9. The augenblick package itself (the `augenblick` console script) -------
 banner "9/9 augenblick (editable)"
 $PIP install -e . --no-deps --no-build-isolation
@@ -199,6 +227,7 @@ checks = {
     "diff_gaussian_rasterization_radegs": "diff_gaussian_rasterization_radegs (MILo)",
     "diff_gaussian_rasterization_gof": "diff_gaussian_rasterization_gof (MILo)",
     "tetranerf.utils.extension": "tetranerf (GW/MILo)",
+    "pygluemap": "pygluemap (GLUEMAP)",
 }
 ok, miss = [], []
 for mod, label in checks.items():
