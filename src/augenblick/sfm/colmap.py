@@ -11,7 +11,7 @@ from typing import ClassVar
 from augenblick.core.errors import SceneError
 from augenblick.core.registry import register_sfm
 from augenblick.core.scene import Scene
-from augenblick.sfm.base import SfMMethod, SfMResult
+from augenblick.sfm.base import SfMMethod, SfMResult, drop_unsupported_frames
 
 logger = logging.getLogger(__name__)
 
@@ -79,24 +79,6 @@ class ColmapSfM(SfMMethod):
                 shutil.copy2(db_path, final_db)
             shutil.rmtree(work, ignore_errors=True)
 
-    def _drop_unsupported(self, reconstruction) -> None:
-        """Deregister frames whose images observe no 3D point.
-
-        Global positioning places such images with nothing constraining them (seen at 1e6
-        model units on a mandible). Splatting backends size their scene from the camera
-        spread, so one stray camera wrecks training. Incremental mapping never leaves any.
-        """
-        frames: dict[int, list] = {}
-        for image in reconstruction.images.values():
-            if image.has_pose:
-                frames.setdefault(image.frame_id, []).append(image)
-        bare = [frame_id for frame_id, images in frames.items()
-                if all(image.num_points3D == 0 for image in images)]
-        for frame_id in bare:
-            reconstruction.deregister_frame(frame_id)
-        if bare:
-            logger.warning(f"[{self.name}] dropped {len(bare)} frame(s) with no 3D points")
-
     def _reconstruct(self, pycolmap, scene: Scene, out_dir: Path, db_path: str,
                      mask_path: str | None, t0: float) -> SfMResult:
         """Extract, match and map into db_path, writing the best model to out_dir/sparse/0."""
@@ -133,7 +115,7 @@ class ColmapSfM(SfMMethod):
 
         best_id = max(recs, key=lambda k: recs[k].num_reg_images())
         best = recs[best_id]
-        self._drop_unsupported(best)
+        drop_unsupported_frames(best, self.name)
         logger.info(f"[{self.name}] best model {best_id}: {best.num_reg_images()} images, "
                     f"{best.num_points3D()} points")
 
