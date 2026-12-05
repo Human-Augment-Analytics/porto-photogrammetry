@@ -91,8 +91,8 @@ stale `build/` dirs): [environment-and-gpu.md](MEMORY/environment-and-gpu.md).
   post-SfM steps, not standalone SfM. The `SceneRefiner` base class enforces this; `hull` also
   needs `masks/`. Its init cloud (`sparse/0/points3D.ply`) reaches every backend but GeoSVR,
   which reads `points3D.bin`.
-- On HPG only `GPU=rtx6000` (`augenblick_rtx_pro_6000`) carries SAM 3, DVLT and GeoSVR; the
-  B200 env predates them. See environment-and-gpu.md.
+- Both HPG envs (`GPU=rtx6000`, `GPU=b200`) carry SAM 3, DVLT and GeoSVR. Both are cu130, so
+  rembg's onnxruntime runs on CPU there. See environment-and-gpu.md.
 - The `augenblick` CLI comes from `pip install -e . --no-deps --no-build-isolation` and must be
   installed into **each** per-GPU conda env — the SLURM jobs call the bare console script.
 - A new job on **either** cluster sources `common.sh` (torch) or `meshroom_common.sh`

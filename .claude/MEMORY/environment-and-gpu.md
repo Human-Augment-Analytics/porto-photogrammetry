@@ -16,15 +16,22 @@ Every wrapper but one builds the **same toolchain** — `cuda/12.9.1` + torch 2.
 numpy 2 — and differs only in `GPU_ARCH`. One CUDA generation is deliberate: `onnxruntime-gpu`
 links CUDA 12 sonames, so a cu130 torch leaves its GPU provider unloadable (see below). `nvcc`
 12.9 compiles sm_80 through sm_120, so no arch needs a different module. **`setup_b200.sh` is
-the outlier**: `cuda/12.8` with the **cu130** torch index, which breaks that alignment.
+the outlier**: `cuda/13.0.2` + cu130 torch. The cu129 torchvision 0.24.1 wheel ships kernels only
+up to sm_90, so `deform_conv2d` (LightGlue's ALIKED, i.e. `sfm vggt --use_ba`) fails with "no
+kernel image" on a B200; the cu130 wheel carries sm_100. The price is the onnxruntime CUDA
+provider (below): rembg runs on CPU on B200.
 
-**The prebuilt HPG envs predate the cu129 alignment** and do not match what their wrappers would
-build today (checked 2026-10-17):
+**The prebuilt HPG envs are cu130**, so neither matches the cu129 alignment (checked 2026-12-05):
 
 | Env | torch | numpy | `common.sh` module | Notes |
 |---|---|---|---|---|
 | `augenblick_rtx_pro_6000` | 2.9.1+cu130 | 2.2.6 | `cuda/13.0.2` | carries every backend incl. GeoSVR, DVLT, MILo |
-| `augenblick_b200` | 2.9.0+cu128 | 1.26.4 | `cuda/12.8` | no SAM 3, DVLT or GeoSVR; drifted from its setup script |
+| `augenblick_b200` | 2.9.1+cu130 | 2.2.6 | `cuda/13.0.2` | rebuilt 2026-12-05 from its setup script; every default backend, no NeuS2 |
+
+`augenblick_b200` was built from the worktree `/blue/arthur.porto/srizvi63.gatech/worktrees/porto-photogrammetry-b200-default`:
+its editable vggt, dvlt, pytorch3d, sam3 and `tetranerf` point there, so that worktree must stay.
+A build from the main checkout would rebuild `tetra_triangulation` in place under the RTX env's
+editable `tetranerf`; build each env from its own worktree.
 
 `hpg_slurm/common.sh` loads the module each env was *built* with, not the wrapper's. Rebuilding
 either with `setup_env.sbatch` (`RECREATE=1`) moves it to the wrapper's toolchain; update
@@ -54,7 +61,8 @@ compute capability.
 - `BACKENDS` (default `"sugar 2dgs pgsr gw geosvr milo"`) — subset of CUDA extensions to build
   (`geosvr` builds `src/libs/geosvr/cuda`, i.e. `svraster_cuda`; `milo` builds its RaDe-GS and
   GOF rasterisers, plus SuGaR's `simple-knn` and GW's `_ms`/`fused-ssim` when `sugar`/`gw` are
-  not also selected, so `BACKENDS=milo` alone is complete).
+  not also selected, so `BACKENDS=milo` alone is complete). `gw` likewise builds SuGaR's
+  `simple-knn`, which GW imports, unless `sugar` is selected.
 - `SKIP_TETRA=1` — skip the fragile CGAL `tetra_triangulation` build. That disables GW pivot
   extraction **and MILo**, whose Delaunay step uses it (`recon milo` refuses to start without it).
 - **Module-name collision:** MILo's RaDe-GS rasteriser installs upstream as
@@ -78,7 +86,9 @@ not be "tidied" back to their obvious names:
   how the GPU provider silently disappears.
 - **`opencv-python-headless`, not `opencv-python`.** Same story for `cv2/`. Keep 4.11.0.86
   pinned: `rembg`'s unpinned floor otherwise pulls 5.0.0.93, the 5.x major this repo avoids.
-- **`onnxruntime-gpu` 1.23.2 links CUDA 12 and the cu130 toolchain does not satisfy it.** It
+- **`onnxruntime-gpu` 1.23.2 links CUDA 12 and the cu130 toolchain does not satisfy it** — the
+  state of both HPG envs (the provider `.so` NEEDs `libcufft.so.11` and `libcublas.so.12`; the
+  env ships `libcufft.so.12`, checked 2026-12-05). It
   needs `libcufft.so.11` and `libcudnn.so.9`; `cuda/13.0.1` (and the `nvidia-*` wheels torch
   drags in) ship `.so.12`, so the CUDA provider fails to `dlopen` and ORT silently runs on CPU.
   This is why the wrappers pin **cu129, not cu130**: torch 2.9.1+cu129 bundles

@@ -34,6 +34,8 @@ The workflow reads `config.json` from the experiment directory.
 | `train` | Set to `true` to train models; otherwise evaluate existing meshes |
 | `split` | `null` for all views, `holdout:n` for every nth view, or `manual` |
 | `mesh_paths` | Optional overrides for each backend's mesh output path |
+| `sfm_arms` | Optional `{name: {method, args}}`: runs `augenblick sfm <method>` per arm and adds an `{arm}` level to every path. Scale is re-estimated per arm; geometry is scored twice, similarity (raw mesh) and rigid (`mesh_mm.ply`). Incompatible with a split |
+| `gpu_resources` | Optional `cpus`, `mem_mb`, `minutes`, `slurm_extra` for the GPU rules (`sfm`, `train`) |
 
 The workflow has default mesh paths for 2DGS, PGSR and GW. Other registered methods
 need an explicit `mesh_paths` entry and a compatible `cameras.json` export for metric

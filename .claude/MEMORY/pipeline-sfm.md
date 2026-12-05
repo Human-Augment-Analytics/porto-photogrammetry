@@ -108,8 +108,20 @@ model with the most registered images to `sparse/0/`.
 - `images/` and `masks/` are **symlinked** into the output dir, not copied.
 - COLMAP expects a mask named `<image_name>.png` (i.e. `foo.jpg.png`), so the script builds a
   `masks_colmap/` dir of symlinks renamed `<stem>.jpg.png`. Same trick in the turntable script.
-- `camera_mode=PER_IMAGE`, `num_threads=8`, no undistortion step.
+- `camera_mode=PER_IMAGE`, one thread per CPU in the job's affinity, no undistortion step.
 - Prints `COLMAP_FAIL` and exits 2 if no model reconstructs; otherwise `COLMAP_DONE`.
+- **`sfm glomap`** subclasses it and swaps only the mapper for `pycolmap.global_mapping`: the
+  global mapper built into COLMAP 4.x, not standalone GLOMAP. Needs pycolmap >= 4 (both HPG envs
+  carry 4.1.1); its bundle adjustment runs on CPU (Ceres has no CUDA in the wheel).
+- **The database is built in `$TMPDIR`** and copied to `<output>/database.db` afterwards, even on
+  failure. SQLite memory-maps its WAL index (`database.db-shm`), and on Lustre (`/blue`) that
+  mapping SIGBUSed GLOMAP extraction.
+- **Frames that observe no 3D point are deregistered before writing.** Global positioning places
+  such images unconstrained — up to 2.6e6 units out on a mandible whose cameras sit ~3.5 from
+  it — and splatting backends size their scene from the camera spread, so one stray camera
+  makes GW's Gaussians leave every frustum (`compute_3D_filter` then crashes on an empty
+  `max()`). Cameras with a handful of points can still land far out; that is reported as a
+  GLOMAP failure, not filtered.
 
 ## Turntable refinement (`augenblick sfm turntable`, added `44d02b7`, BA in `0b5b069`)
 

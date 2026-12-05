@@ -80,3 +80,9 @@ Score the scaled mesh with `python -m augenblick.eval.mesh --rigid`, so any rema
 stays in the residual instead of being fitted away (see pipeline-evaluation.md). The similarity
 fit remains useful as a separately labelled shape-only comparison, and the **ratio of the
 bar-derived scale to the similarity-fitted one is itself a measurement of metric-scale error**.
+
+`python -m augenblick.eval.metric_mesh` applies the scale and first checks lineage: the
+splatting run's `cameras.json` centres must match the model's within **1e-5 of the camera
+spread** (relative, not absolute). VGGT and DVLT write float32-origin quaternions that are not
+exactly unit, and pycolmap and the GW loader turn them into centres ~1e-7 apart; an absolute
+1e-9 rejected every learned-SfM mesh. A different SfM run differs by 1e-3 or more.

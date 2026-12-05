@@ -18,7 +18,7 @@ case "$GPU" in
         ;;
     b200)
         CONDA_ENV="$CONDA_ROOT/augenblick_b200"
-        CUDA_MODULE="cuda/12.8"
+        CUDA_MODULE="cuda/13.0.2"
         GPU_ARCH="10.0"
         GPU_PARTITION="hpg-b200"
         ;;
