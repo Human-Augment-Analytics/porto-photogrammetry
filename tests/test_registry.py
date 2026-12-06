@@ -50,4 +50,4 @@ def test_real_registries_populated():
     import augenblick.sfm  # noqa: F401
 
     assert set(registry.RECONSTRUCTION_REGISTRY) == {"2dgs", "sugar", "pgsr", "gw", "geosvr", "milo", "meshroom"}
-    assert set(registry.SFM_REGISTRY) == {"vggt", "colmap", "glomap", "gluemap", "turntable", "hull", "dvlt"}
+    assert set(registry.SFM_REGISTRY) == {"vggt", "colmap", "glomap", "gluemap", "blast3r", "turntable", "hull", "dvlt"}

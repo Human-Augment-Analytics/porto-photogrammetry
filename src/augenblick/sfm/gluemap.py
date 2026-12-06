@@ -17,7 +17,8 @@ from augenblick.core.errors import SceneError
 from augenblick.core.registry import register_sfm
 from augenblick.core.scene import Scene
 from augenblick.core.timing import StageTimer
-from augenblick.sfm.base import SfMMethod, SfMResult, drop_unsupported_frames, link_dir
+from augenblick.sfm.base import (SfMMethod, SfMResult, drop_unsupported_frames, link_dir,
+                                masks_by_stem)
 
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,7 @@ def _load_masks(reconstruction, masks_dir: Path) -> dict:
     import numpy as np
     from PIL import Image
 
-    by_stem = {p.name.rsplit(".", 1)[0]: p for p in masks_dir.iterdir() if p.is_file()}
+    by_stem = masks_by_stem(masks_dir)
     masks = {}
     for image_id, image in reconstruction.images.items():
         path = by_stem.get(Path(image.name).stem)

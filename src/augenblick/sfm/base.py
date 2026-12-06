@@ -23,6 +23,15 @@ def link_dir(src: Path, dst: Path) -> None:
     logger.info("Linked %s -> %s", dst, src)
 
 
+def masks_by_stem(masks_dir: Path) -> dict[str, Path]:
+    """Masks in masks_dir keyed by stem, the key an image's own stem looks up.
+
+    The repo's masks are named after the image stem (masks/IMG_1.png for images/IMG_1.jpg).
+    COLMAP-named masks (IMG_1.jpg.png) key as 'IMG_1.jpg' and so pair with nothing.
+    """
+    return {p.name.rsplit(".", 1)[0]: p for p in masks_dir.iterdir() if p.is_file()}
+
+
 def drop_unsupported_frames(reconstruction, label: str) -> int:
     """Deregister frames whose images observe no 3D point, returning how many were dropped.
 

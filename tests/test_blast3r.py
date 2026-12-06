@@ -1,0 +1,414 @@
+"""BLASt3R adapter: install/scene checks, weights, options, frame map, model build and masks.
+
+BLASt3R itself needs a GPU, so `Blast3rSfM._infer` is stubbed by a synthetic camera ring with
+exact network-frame tracks; everything after it (filtering, remap, COLMAP model) is real.
+Tests that need upstream code (`blast3r.image`, `blast3r.inference.args`) skip without it.
+"""
+import importlib.util
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from augenblick.cli.main import build_parser, main
+from augenblick.core.errors import SceneError
+from augenblick.core.scene import Scene
+from augenblick.sfm import blast3r as b3
+from augenblick.sfm.blast3r import Blast3rConfig, Blast3rSfM, FrameMap
+
+HAVE_BLAST3R = importlib.util.find_spec("blast3r") is not None
+needs_blast3r = pytest.mark.skipif(not HAVE_BLAST3R, reason="blast3r is not installed in this env")
+
+# A small original frame and the map BLASt3R's --size 64 preprocessing gives it.
+ORIG_W, ORIG_H = 320, 240
+SMALL_MAP = FrameMap(width=ORIG_W, height=ORIG_H, net_width=64, net_height=48,
+                     sx=0.2, sy=0.2, off_x=0.0, off_y=0.0)
+
+
+def write_images(root: Path, names, size=(ORIG_W, ORIG_H), masks=None):
+    """Real images (PIL opens them in validate) and, for names in masks, disc masks."""
+    from PIL import Image
+
+    (root / "images").mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    for name in names:
+        pixels = rng.integers(0, 255, (size[1], size[0], 3), dtype=np.uint8)
+        Image.fromarray(pixels).save(root / "images" / name)
+    if masks is not None:
+        (root / "masks").mkdir(exist_ok=True)
+        yy, xx = np.mgrid[:size[1], :size[0]]
+        disc = (xx - size[0] / 2) ** 2 + (yy - size[1] / 2) ** 2 < (size[1] / 3) ** 2
+        for name in masks:
+            Image.fromarray((disc * 255).astype(np.uint8)).save(
+                root / "masks" / f"{Path(name).stem}.png")
+    return Scene(root)
+
+
+@pytest.fixture
+def installed(monkeypatch, tmp_path):
+    """Pretend every module is importable and both extensions are compiled."""
+    package = tmp_path / "site" / "blast3r"
+    for sub, ext in b3.EXTENSIONS:
+        (package / "extensions" / sub).mkdir(parents=True)
+        (package / "extensions" / sub / f"{ext}.cpython-310-x86_64-linux-gnu.so").touch()
+    spec = SimpleNamespace(submodule_search_locations=[str(package)])
+    monkeypatch.setattr(b3.importlib.util, "find_spec", lambda name: spec)
+    return package
+
+
+@pytest.fixture
+def weights(monkeypatch, tmp_path):
+    calls = []
+
+    def fetch(repo, revision):
+        calls.append((repo, revision))
+        return tmp_path / "hf" / repo
+    monkeypatch.setattr(b3, "_checkpoint", fetch)
+    return calls
+
+
+@pytest.fixture
+def scene(tmp_path):
+    return write_images(tmp_path / "input", ["a.jpg", "b.JPG", "c.png"], size=(64, 48))
+
+
+def synthetic_ring(names, fmap: FrameMap, f: float, n_points=300, seed=0):
+    """Cameras on a ring around a ball of points, with exact tracks in the network frame.
+
+    Returns the values `_infer` returns: names, views (K, cam2w), tracks (P, N, 2) with NaN
+    off-image, points (P, 3), the FrameMap and a timing summary.
+    """
+    rng = np.random.default_rng(seed)
+    unit = rng.normal(size=(n_points, 3))
+    points = 0.5 * unit / np.linalg.norm(unit, axis=1, keepdims=True) * rng.uniform(0.3, 1, (n_points, 1))
+    K = np.array([[f, 0, fmap.net_width / 2], [0, f, fmap.net_height / 2], [0, 0, 1]])
+    views, tracks = [], np.full((n_points, len(names), 2), np.nan)
+    for n in range(len(names)):
+        angle = 2 * np.pi * n / len(names)
+        centre = np.array([3 * np.cos(angle), 3 * np.sin(angle), 0.4 * np.sin(2 * angle)])
+        z = -centre / np.linalg.norm(centre)
+        x = np.cross(z, [0, 0, 1.0])
+        x /= np.linalg.norm(x)
+        R = np.stack([x, np.cross(z, x), z], 1)  # camera-to-world rotation
+        cam2w = np.eye(4)
+        cam2w[:3, :3], cam2w[:3, 3] = R, centre
+        views.append({"K": K.copy(), "cam2w": cam2w})
+        cam = (points - centre) @ R
+        uv = cam[:, :2] / cam[:, 2:] * f + K[:2, 2]
+        inside = (cam[:, 2] > 0) & (uv >= 0).all(1) & (uv < [fmap.net_width, fmap.net_height]).all(1)
+        tracks[inside, n] = uv[inside]
+    return list(names), views, tracks, points, fmap, {"total": {"total_time": 1.0}}
+
+
+def stub_infer(monkeypatch, *, seen=None, raises=None, **ring_kwargs):
+    """Replace _infer with the synthetic ring over the images it is handed."""
+    def infer(self, images_dir, masks, weights):
+        names = sorted(p.name for p in Path(images_dir).iterdir()
+                       if p.name.lower().endswith(b3.IMAGE_SUFFIXES))
+        if seen is not None:
+            seen.append(SimpleNamespace(dir=Path(images_dir), names=names, masks=dict(masks)))
+        if raises is not None:
+            raise raises
+        return synthetic_ring(names, SMALL_MAP, f=60.0, **ring_kwargs)
+    monkeypatch.setattr(Blast3rSfM, "_infer", infer)
+
+
+# --- validate -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("module", b3.REQUIRED_MODULES)
+def test_missing_module_is_unavailable(scene, installed, monkeypatch, module):
+    spec = SimpleNamespace(submodule_search_locations=[str(installed)])
+    monkeypatch.setattr(b3.importlib.util, "find_spec",
+                        lambda name: None if name == module else spec)
+    with pytest.raises(SceneError, match="BLAST3R_UNAVAILABLE.*stage 8d"):
+        Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+@pytest.mark.parametrize("ext", [e for _, e in b3.EXTENSIONS])
+def test_missing_extension_is_unavailable(scene, installed, ext):
+    for so in installed.rglob(f"{ext}*.so"):
+        so.unlink()
+    with pytest.raises(SceneError, match=f"BLAST3R_UNAVAILABLE.*{ext}"):
+        Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+def test_suffix_blast3r_skips_is_rejected(scene, installed):
+    (scene.images_dir / "d.tif").touch()
+    with pytest.raises(SceneError, match="d.tif"):
+        Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+def test_mixed_image_sizes_are_rejected(scene, installed):
+    write_images(scene.root, ["d.jpg"], size=(48, 64))
+    with pytest.raises(SceneError, match="one image size"):
+        Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+def test_exif_rotated_image_is_rejected(scene, installed):
+    from PIL import Image
+
+    image = Image.open(scene.images_dir / "a.jpg")
+    exif = image.getexif()
+    exif[b3.EXIF_ORIENTATION] = 6
+    image.save(scene.images_dir / "a.jpg", exif=exif)
+    with pytest.raises(SceneError, match="EXIF orientation.*a.jpg"):
+        Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+@pytest.mark.parametrize("bad", [{"size": 500}, {"size": 0}, {"kpt_spacing": 0},
+                                 {"num_retrieved_images": 0}, {"max_reproj_error": 0.0}])
+def test_out_of_range_config_is_rejected(scene, installed, bad):
+    with pytest.raises(ValueError):
+        Blast3rSfM(Blast3rConfig(**bad)).validate(scene)
+
+
+def test_use_masks_needs_masks(scene, installed):
+    with pytest.raises(SceneError, match="needs masks/"):
+        Blast3rSfM(Blast3rConfig(use_masks=True)).validate(scene)
+
+
+def test_use_masks_needs_two_masked_images(tmp_path, installed):
+    scene = write_images(tmp_path / "s", ["a.jpg", "b.jpg", "c.jpg"], masks=["a.jpg"])
+    with pytest.raises(SceneError, match="at least 2 images with a mask; 1 of 3"):
+        Blast3rSfM(Blast3rConfig(use_masks=True)).validate(scene)
+
+
+def test_colmap_named_masks_pair_with_nothing(tmp_path, installed):
+    scene = write_images(tmp_path / "s", ["a.jpg", "b.jpg"], masks=[])
+    for name in ("a.jpg", "b.jpg"):
+        (scene.masks_dir / f"{name}.png").touch()
+    with pytest.raises(SceneError, match="0 of 2"):
+        Blast3rSfM(Blast3rConfig(use_masks=True)).validate(scene)
+
+
+# --- weights and options --------------------------------------------------------------
+
+def test_weights_use_pinned_revisions(weights):
+    paths = Blast3rSfM(Blast3rConfig()).resolve_weights()
+    assert weights == [(b3.MATCHER_REPO, b3.MATCHER_REVISION), (b3.DEPTH_REPO, b3.DEPTH_REVISION)]
+    assert set(paths) == {"matcher", "depth"}
+
+
+def test_failed_fetch_is_unavailable_before_running(tmp_path, installed, monkeypatch):
+    scene = write_images(tmp_path / "s", ["a.jpg", "b.jpg"])
+
+    def offline(repo, revision):
+        raise OSError("no network")
+    monkeypatch.setattr(b3, "_checkpoint", offline)
+    seen = []
+    stub_infer(monkeypatch, seen=seen)
+    with pytest.raises(SceneError, match="BLAST3R_UNAVAILABLE.*blast3r-matcher"):
+        Blast3rSfM(Blast3rConfig()).run(scene, tmp_path / "out")
+    assert not seen
+
+
+@needs_blast3r
+def test_inference_options_are_upstreams_published_defaults():
+    options = Blast3rSfM(Blast3rConfig()).inference_options()
+    assert options == {
+        "kpt_spacing": 8, "remove_far_kpts": True, "retrieval_mode": "coreset_fps_30",
+        "num_retrieved_images": 40, "mono_cam": True, "max_iters": 100, "pnorm": 1,
+        "weight_z": [1e-4], "n_zcfs": [1], "optim_K": [True], "optim_P": [True],
+        "huber_delta": 0.5, "min_loss_delta": 1e-4, "optim_memory": False,
+        "denoise_depth": False}
+
+
+@needs_blast3r
+def test_config_fields_reach_inference_options():
+    options = Blast3rSfM(Blast3rConfig(mono_cam=False, kpt_spacing=4, retrieval_mode="topsim",
+                                       num_retrieved_images=10)).inference_options()
+    assert (options["mono_cam"], options["kpt_spacing"], options["retrieval_mode"],
+            options["num_retrieved_images"]) == (False, 4, "topsim", 10)
+
+
+# --- frame map ------------------------------------------------------------------------
+
+@needs_blast3r
+def test_frame_map_matches_upstream_preprocessing():
+    """A square drawn on the original lands, after BLASt3R's resize+crop, where the map says."""
+    from blast3r.image import resize_and_crop
+    from PIL import Image
+
+    fmap = b3.frame_map(6240, 4160, 512)
+    assert (fmap.net_width, fmap.net_height) == (512, 336)
+    assert (fmap.sx, fmap.sy) == (512 / 6240, 341 / 4160)
+    assert (fmap.off_x, fmap.off_y) == (0.0, 2.0)
+    for x0, y0 in [(1000.0, 700.0), (5000.0, 3500.0), (3120.0, 2080.0)]:
+        image = np.zeros((4160, 6240), dtype=np.uint8)
+        image[int(y0) - 60:int(y0) + 60, int(x0) - 60:int(x0) + 60] = 255
+        net = np.asarray(resize_and_crop(Image.fromarray(image).convert("RGB"), size=512,
+                                         patch_size=16), dtype=float)[..., 0]
+        rows, cols = np.mgrid[:net.shape[0], :net.shape[1]]
+        # Pixel centres sit at +0.5 in both frames.
+        centroid = np.array([(net * (cols + 0.5)).sum(), (net * (rows + 0.5)).sum()]) / net.sum()
+        np.testing.assert_allclose(fmap.to_original(centroid), [x0, y0], atol=1.5)
+
+
+def test_frame_map_maps_intrinsics_like_points():
+    fmap = FrameMap(6240, 4160, 512, 336, sx=512 / 6240, sy=341 / 4160, off_x=0.0, off_y=2.0)
+    K = np.array([[400.0, 0, 256], [0, 402.0, 168], [0, 0, 1]])
+    fx, fy, cx, cy = fmap.intrinsics(K)
+    cam = np.array([[0.1, -0.2, 1.0], [-0.3, 0.25, 2.0]])
+    net = cam[:, :2] / cam[:, 2:] * [K[0, 0], K[1, 1]] + K[:2, 2]
+    orig = cam[:, :2] / cam[:, 2:] * [fx, fy] + [cx, cy]
+    np.testing.assert_allclose(fmap.to_original(net), orig, atol=1e-9)
+    # The 341-row resize is cropped to 336 from row 2, so the crop centre (where BLASt3R pins
+    # the principal point) is resized row 170, half a resized pixel above the image centre.
+    assert abs(cx - 3120) < 1e-9 and abs(cy - 170 * 4160 / 341) < 1e-9
+
+
+# --- model build ----------------------------------------------------------------------
+
+def test_model_points_reproject_onto_original_frame_points2d():
+    pycolmap = pytest.importorskip("pycolmap")
+    fmap = FrameMap(6240, 4160, 512, 336, sx=512 / 6240, sy=341 / 4160, off_x=0.0, off_y=2.0)
+    names, views, tracks, points, _, _ = synthetic_ring([f"v{i}.jpg" for i in range(12)], fmap, 400.0)
+    K = np.stack([v["K"] for v in views])
+    cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
+    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, True)
+    assert stats["tracks_kept"] > 250 and stats["median_reproj_net_px"] < 1e-9
+    assert len(rec.cameras) == 1
+    camera = rec.cameras[1]
+    assert (camera.model, camera.width, camera.height) == (pycolmap.CameraModelId.PINHOLE, 6240, 4160)
+    worst = 0.0
+    for image in rec.images.values():
+        assert image.name in names
+        for p2d in image.points2D:
+            xyz = rec.points3D[p2d.point3D_id].xyz
+            projected = camera.img_from_cam(image.cam_from_world() * xyz)
+            worst = max(worst, float(np.linalg.norm(projected - p2d.xy)))
+    assert worst < 1e-6
+
+
+def test_reprojection_filter_drops_outliers_behind_and_single_view_tracks():
+    fmap = SMALL_MAP
+    names, views, tracks, points, _, _ = synthetic_ring(["a", "b", "c", "d"], fmap, 60.0, n_points=50)
+    K = np.stack([v["K"] for v in views])
+    cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
+    seen = np.flatnonzero(np.isfinite(tracks).all(-1).sum(1) >= 3)
+    p_out, p_lone = seen[0], seen[1]
+    views_out = np.flatnonzero(np.isfinite(tracks[p_out]).all(-1))
+    tracks[p_out, views_out[0]] += 5.0                      # one outlier observation
+    lone_views = np.flatnonzero(np.isfinite(tracks[p_lone]).all(-1))
+    tracks[p_lone, lone_views[1:]] += 5.0                   # leaves a single inlier
+    inliers, _ = b3.reprojection_inliers(K, cfw, tracks, points, 2.0)
+    assert not inliers[p_out, views_out[0]] and inliers[p_out, views_out[1]]
+    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, True)
+    assert stats["tracks_kept"] == int((np.isfinite(tracks).all(-1).sum(1) >= 2).sum()) - 1
+    behind = points.copy()
+    behind[:] = -10 * np.asarray(views[0]["cam2w"])[:3, 2] + views[0]["cam2w"][:3, 3]
+    inliers, _ = b3.reprojection_inliers(K, cfw, tracks, behind, 1e9)
+    assert not inliers[:, 0].any()
+
+
+def test_without_mono_cam_each_image_gets_a_camera():
+    names, views, tracks, points, fmap, _ = synthetic_ring(["a", "b", "c"], SMALL_MAP, 60.0)
+    K = np.stack([v["K"] for v in views])
+    cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
+    rec, _ = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, False)
+    assert len(rec.cameras) == 3
+
+
+# --- run ------------------------------------------------------------------------------
+
+def test_run_writes_the_standard_scene(tmp_path, installed, weights, monkeypatch):
+    pycolmap = pytest.importorskip("pycolmap")
+    names = [f"v{i:02d}.jpg" for i in range(10)]
+    scene = write_images(tmp_path / "s", names)
+    stub_infer(monkeypatch)
+    result = Blast3rSfM(Blast3rConfig()).run(scene, tmp_path / "out")
+    out = tmp_path / "out"
+    assert (out / "images").resolve() == scene.images_dir.resolve()
+    rec = pycolmap.Reconstruction(str(out / "sparse" / "0"))
+    assert sorted(i.name for i in rec.images.values()) == names
+    assert all((out / "images" / i.name).is_file() for i in rec.images.values())
+    assert len(rec.cameras) == 1
+    camera = next(iter(rec.cameras.values()))
+    assert (camera.model, camera.width, camera.height) == (pycolmap.CameraModelId.PINHOLE, ORIG_W, ORIG_H)
+    colours = np.array([p.color for p in rec.points3D.values()])
+    assert colours.std() > 0
+    assert (result.num_images, result.num_points) == (rec.num_reg_images(), rec.num_points3D())
+    assert not (out / "sparse" / "0" / "points3D.ply").exists()
+
+
+def test_no_surviving_track_is_blast3r_fail(tmp_path, installed, weights, monkeypatch):
+    scene = write_images(tmp_path / "s", ["a.jpg", "b.jpg"])
+
+    def infer(self, images_dir, masks, weights):
+        names, views, tracks, points, fmap, summary = synthetic_ring(["a.jpg", "b.jpg"], SMALL_MAP, 60.0)
+        return names, views, tracks + 50.0, points, fmap, summary
+    monkeypatch.setattr(Blast3rSfM, "_infer", infer)
+    with pytest.raises(SceneError, match="BLAST3R_FAIL"):
+        Blast3rSfM(Blast3rConfig()).run(scene, tmp_path / "out")
+
+
+def test_use_masks_discards_images_without_a_mask(tmp_path, installed, weights, monkeypatch,
+                                                  caplog):
+    pycolmap = pytest.importorskip("pycolmap")
+    names = [f"v{i:02d}.jpg" for i in range(8)]
+    scene = write_images(tmp_path / "s", names, masks=names[:5])
+    node_local = tmp_path / "node_local"
+    node_local.mkdir()
+    monkeypatch.setenv("TMPDIR", str(node_local))
+    seen = []
+    stub_infer(monkeypatch, seen=seen)
+    with caplog.at_level(logging.WARNING):
+        Blast3rSfM(Blast3rConfig(use_masks=True)).run(scene, tmp_path / "out")
+    assert seen[0].names == names[:5]
+    assert seen[0].dir.parent == node_local and not seen[0].dir.exists()
+    assert set(seen[0].masks) >= {Path(n).stem for n in names[:5]}
+    assert "discards 3 image(s) with no mask: v05.jpg, v06.jpg, v07.jpg" in caplog.text
+    rec = pycolmap.Reconstruction(str(tmp_path / "out" / "sparse" / "0"))
+    assert sorted(i.name for i in rec.images.values()) == names[:5]
+    assert (tmp_path / "out" / "images").resolve() == scene.images_dir.resolve()
+
+
+def test_masked_subset_is_removed_when_the_run_raises(tmp_path, installed, weights, monkeypatch):
+    names = ["a.jpg", "b.jpg", "c.jpg"]
+    scene = write_images(tmp_path / "s", names, masks=names)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    seen = []
+    stub_infer(monkeypatch, seen=seen, raises=RuntimeError("CUDA out of memory"))
+    with pytest.raises(RuntimeError, match="out of memory"):
+        Blast3rSfM(Blast3rConfig(use_masks=True)).run(scene, tmp_path / "out")
+    assert not seen[0].dir.exists()
+
+
+def test_mask_track_filter_drops_observations_outside_the_mask():
+    torch = pytest.importorskip("torch")
+    fmap = SMALL_MAP
+    mask = np.zeros((ORIG_H // 2, ORIG_W // 2), dtype=bool)   # half resolution: scaled lookup
+    mask[:, : ORIG_W // 4] = True                             # keep the left half
+    tracks = torch.tensor([
+        [[10.0, 20.0], [40.0, 20.0], [12.0, 30.0]],   # view 1 lands in the right half
+        [[50.0, 10.0], [55.0, 10.0], [float("nan")] * 2],
+        [[5.0, 5.0], [6.0, 6.0], [7.0, 7.0]],
+    ])
+    out = b3.mask_track_filter([mask, mask, mask], fmap)(tracks)
+    assert out.shape == tracks.shape and out.dtype == tracks.dtype
+    assert torch.isnan(out[0, 1]).all() and torch.equal(out[0, 0], tracks[0, 0])
+    assert torch.isnan(out[1]).all()
+    assert torch.equal(out[2], tracks[2])
+
+
+# --- CLI ------------------------------------------------------------------------------
+
+def test_cli_exposes_every_field():
+    import dataclasses
+
+    args = build_parser().parse_args(["sfm", "blast3r", "--scene", "s", "--output", "o",
+                                      "--size", "1024", "--no-mono_cam", "--use_masks",
+                                      "--max_reproj_error", "3", "--save_scene"])
+    config = Blast3rSfM.from_namespace(args).config
+    assert (config.size, config.mono_cam, config.use_masks, config.max_reproj_error,
+            config.save_scene) == (1024, False, True, 3.0, True)
+    assert {f.name for f in dataclasses.fields(Blast3rConfig)} <= set(vars(args))
+    assert Blast3rSfM.from_namespace(build_parser().parse_args(
+        ["sfm", "blast3r", "--scene", "s", "--output", "o"])).config.mono_cam
+
+
+def test_sfm_list_includes_blast3r(capsys):
+    assert main(["sfm", "--list"]) == 0
+    assert "blast3r" in capsys.readouterr().out

@@ -3,7 +3,7 @@
 # Wrappers must export: GPU_LABEL, GPU_ARCH, CUDA_MODULE, TORCH_SPEC, TORCH_INDEX_URL,
 # NUMPY_GENERATION (1 or 2, matching the torch wheel's numpy C-ABI).
 # Optional: BACKENDS (default "sugar 2dgs pgsr gw geosvr milo"), SKIP_TETRA=1, SKIP_GLUEMAP=1,
-# PYTORCH3D_WHEEL=<url>.
+# SKIP_BLAST3R=1, PYTORCH3D_WHEEL=<url>.
 set -euo pipefail
 
 : "${GPU_LABEL:?set by wrapper}"
@@ -192,6 +192,24 @@ else
     ) || echo "WARN: GLUEMAP build failed (sfm gluemap unavailable; other methods fine)."
 fi
 
+# --- 8d. BLASt3R's CUDA extensions (`sfm blast3r`; SKIP_BLAST3R=1 skips) ------------
+if [ "${SKIP_BLAST3R:-0}" = "1" ]; then
+    echo "Skipping BLASt3R (SKIP_BLAST3R=1)."
+else
+    banner "8d/9 BLASt3R (torch-scatter + CUDA extensions, non-editable)"
+    (
+      # torch-scatter wheels are per torch+CUDA build; take the PyG index matching this torch.
+      PYG_TAG="$(python -c 'import torch;v=torch.__version__.split("+");print(v[0]+"+"+(v[1] if len(v)>1 else "cpu"))')"
+      $PIP install --no-deps torch-scatter==2.1.2 -f "https://data.pyg.org/whl/torch-${PYG_TAG}.html" \
+        || $PIP install --no-deps --no-build-isolation torch-scatter==2.1.2
+      # Non-editable: an editable setuptools build compiles the .so files into the shared
+      # tree, where another GPU env's build would replace them. Stale objects from another
+      # arch would be silently reused, hence the clean build/.
+      rm -rf src/libs/blast3r/build
+      $PIP install --no-deps --no-build-isolation src/libs/blast3r
+    ) || echo "WARN: BLASt3R build failed (sfm blast3r unavailable; other methods fine)."
+fi
+
 # --- 9. The augenblick package itself (the `augenblick` console script) -------
 banner "9/9 augenblick (editable)"
 $PIP install -e . --no-deps --no-build-isolation
@@ -228,6 +246,11 @@ checks = {
     "diff_gaussian_rasterization_gof": "diff_gaussian_rasterization_gof (MILo)",
     "tetranerf.utils.extension": "tetranerf (GW/MILo)",
     "pygluemap": "pygluemap (GLUEMAP)",
+    # extensions/*/__init__.py swallow ImportError, so check the compiled modules directly.
+    "blast3r.extensions.curope.cuda_rope": "BLASt3R cuRoPE",
+    "blast3r.extensions.cujac.ba_with_rigs_cuda_kernels": "BLASt3R BA kernels",
+    "asmk.hamming": "asmk (BLASt3R retrieval)",
+    "torch_scatter": "torch_scatter (BLASt3R)",
 }
 ok, miss = [], []
 for mod, label in checks.items():
