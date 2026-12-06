@@ -72,6 +72,7 @@ class CovisibilityExtraction:
         predictions: dict,
         indexes: torch.Tensor,
         images_change: torch.Tensor,
+        masks: torch.Tensor | None = None,
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -94,6 +95,8 @@ class CovisibilityExtraction:
                 the original image resolution.
             images_change: Per-image (scale_x, scale_y, offset_x, offset_y)
                 used to rescale virtual tracks.
+            masks: Optional foreground masks ``(B, N, H, W)`` at model
+                resolution; when given, pose scores count only mask pixels.
 
         Returns:
             Tuple of CPU tensors
@@ -113,10 +116,12 @@ class CovisibilityExtraction:
                 extrinsics,
                 intrinsics,
                 conf=predictions["depth_conf"],
+                masks=masks,
             )
         else:
+            # LOCAL PATCH (augenblick): pass masks so pose scores measure object overlap.
             scores, valid_mask = self._verify_by_reprojection_n2(
-                depth_transformed, extrinsics, intrinsics
+                depth_transformed, extrinsics, intrinsics, masks=masks
             )
 
         tracks_virtual, points3d_virtual, isnegative_virtual, valid_virtual = (
@@ -471,6 +476,7 @@ class CovisibilityExtraction:
         return_seperate_scores: bool = False,
         images_change: torch.Tensor | None = None,
         images_shape_ori: torch.Tensor | None = None,
+        ref_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Score reference-frame consistency via round-trip reprojection error.
@@ -488,6 +494,8 @@ class CovisibilityExtraction:
             images_change: Optional ``(B, N, 4)`` rescale params; passed
                 through to :meth:`_project_point`.
             images_shape_ori: Optional ``(B, N, 2)`` original image shapes.
+            ref_mask: Optional ``(B, H, W)`` reference-view mask; scores
+                become the inlier ratio over mask pixels only.
 
         Returns:
             ``(scores, valid)`` where ``scores`` is per-view inlier ratio of
@@ -549,7 +557,14 @@ class CovisibilityExtraction:
         )
 
         valid = (errors_i < threshold_reproj) * (~invalid_j2i)
-        scores = valid.flatten(-2, -1).sum(dim=-1) / valid_number
+        if ref_mask is None:
+            scores = valid.flatten(-2, -1).sum(dim=-1) / valid_number
+        else:
+            # LOCAL PATCH (augenblick): inlier ratio over reference mask pixels only.
+            ref_mask = ref_mask.to(valid.device, torch.bool)
+            hits = (valid & ref_mask.unsqueeze(1)).flatten(-2, -1).sum(dim=-1)
+            area = ref_mask.flatten(-2, -1).sum(dim=-1).clamp(min=1)
+            scores = hits / area.unsqueeze(1)
 
         return scores, valid
 
@@ -563,6 +578,7 @@ class CovisibilityExtraction:
         lambda_conf: float = 0.05,
         images_change: torch.Tensor | None = None,
         images_shape_ori: torch.Tensor | None = None,
+        masks: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         N^2 covisibility scoring across every pair of views.
@@ -581,6 +597,8 @@ class CovisibilityExtraction:
             lambda_conf: Forwarded to :meth:`_verify_by_reprojection`.
             images_change: Optional ``(B, N, 4)`` rescale params.
             images_shape_ori: Optional ``(B, N, 2)`` original image shapes.
+            masks: Optional ``(B, N, H, W)`` foreground masks; each sweep
+                scores only the current reference view's mask pixels.
 
         Returns:
             ``(scores_inner, valid_mask_0)``: per-view aggregated score
@@ -611,6 +629,8 @@ class CovisibilityExtraction:
                 False,
                 images_change,
                 images_shape_ori,
+                # LOCAL PATCH (augenblick): mask of view j, the reference in this sweep.
+                ref_mask=masks[:, j] if masks is not None else None,
             )
 
             # swap back the order of the indexes

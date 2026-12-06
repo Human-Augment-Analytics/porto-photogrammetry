@@ -23,6 +23,7 @@ from gluemap.estimators.track_establishment import (
 )
 from gluemap.math.reprojection_error import (
     ReprojectionErrorType,
+    filter_observations_by_error,
     filter_reconstruction_by_reprojection_error,
 )
 from gluemap.utils.colmap import (
@@ -177,6 +178,106 @@ def triangulate_with_pycolmap(
     )
     return reconstruction
 
+
+# LOCAL PATCH (augenblick): mask and frame track filter, applied before each BA.
+_MASK_MAX_SIDE = 1024
+
+
+def load_colmap_masks(
+    mask_path: str, images_list: list[str]
+) -> dict[str, np.ndarray]:
+    """Load COLMAP masks (``<image_name>.png``, 0 = ignore) keyed by image name.
+
+    Masks are downsampled to at most ``_MASK_MAX_SIDE`` pixels a side so a
+    few hundred full-resolution masks fit in memory. Images without a mask
+    file are left out; with --mask_path GLUEMAP skips them altogether.
+    """
+    from PIL import Image
+
+    masks = {}
+    for name in images_list:
+        path = os.path.join(mask_path, name + ".png")
+        if not os.path.isfile(path):
+            continue
+        with Image.open(path) as mask:
+            mask = mask.convert("L")
+            scale = _MASK_MAX_SIDE / max(mask.size)
+            if scale < 1:
+                size = (
+                    max(1, round(mask.width * scale)),
+                    max(1, round(mask.height * scale)),
+                )
+                mask = mask.resize(size, Image.NEAREST)
+            masks[name] = np.asarray(mask) > 0
+    logger.info(
+        f"Loaded {len(masks)}/{len(images_list)} masks from {mask_path}"
+    )
+    return masks
+
+
+def _kept_points2D(
+    reconstruction: pycolmap.Reconstruction,
+    masks: dict[str, np.ndarray],
+    in_frame: bool,
+) -> dict[int, np.ndarray]:
+    """Per image, whether each point2D lies in the frame and on a kept mask pixel.
+
+    Images without a mask are checked only when ``in_frame`` is set.
+    """
+    kept = {}
+    for image_id, image in reconstruction.images.items():
+        mask = masks.get(image.name)
+        if (mask is None and not in_frame) or len(image.points2D) == 0:
+            continue
+        camera = reconstruction.cameras[image.camera_id]
+        xy = np.array([p.xy for p in image.points2D], dtype=np.float64)
+        keep = (
+            (xy[:, 0] >= 0)
+            & (xy[:, 0] < camera.width)
+            & (xy[:, 1] >= 0)
+            & (xy[:, 1] < camera.height)
+        )
+        if mask is not None:
+            cols = (xy[keep, 0] * mask.shape[1] / camera.width).astype(int)
+            rows = (xy[keep, 1] * mask.shape[0] / camera.height).astype(int)
+            keep[keep] = mask[rows, cols]
+        kept[image_id] = keep
+    return kept
+
+
+def filter_reconstruction_by_masks(
+    reconstruction: pycolmap.Reconstruction,
+    masks: dict[str, np.ndarray],
+    in_frame: bool = False,
+    min_track_length: int = 2,
+    log_prefix: str = "",
+) -> tuple[int, int]:
+    """Drop observations off the masks (and, with ``in_frame``, off the image).
+
+    Tracks left shorter than ``min_track_length`` are deleted. Returns
+    ``(observations_removed, tracks_removed)``.
+    """
+    kept = _kept_points2D(reconstruction, masks, in_frame)
+    # Reuse the reprojection filter's deletion: 0 = keep, 1 = drop at threshold 0.5.
+    errors_per_track = {}
+    for point3D_id, point3D in reconstruction.points3D.items():
+        track_errors = []
+        for elem in point3D.track.elements:
+            keep = kept.get(elem.image_id)
+            drop = keep is not None and not keep[elem.point2D_idx]
+            track_errors.append(
+                (elem.image_id, elem.point2D_idx, 1.0 if drop else 0.0)
+            )
+        errors_per_track[point3D_id] = track_errors
+    obs_removed, tracks_removed = filter_observations_by_error(
+        reconstruction, errors_per_track, 0.5, min_track_length
+    )
+    what = "mask/frame" if in_frame else "mask"
+    logger.info(
+        f"{log_prefix}{what} filter removed {obs_removed} observations, "
+        f"{tracks_removed} tracks"
+    )
+    return obs_removed, tracks_removed
 
 def run_refinement_pipeline(
     args,
@@ -399,6 +500,14 @@ def run_refinement_pipeline(
     database_path = args.curr_path + "/database_merged.db"
     triangulated_output_path = args.curr_path + "/coarse_triangulated"
 
+    # LOCAL PATCH (augenblick): masks for the pre-BA track filter.
+    mask_path = getattr(args, "mask_path", None)
+    masks = (
+        load_colmap_masks(mask_path, dataset_pair.images_list)
+        if mask_path
+        else {}
+    )
+
     iteration_timings = []
     for outer_iter in range(num_refinement_iterations):
         logger.info(f"{'=' * 60}")
@@ -468,6 +577,19 @@ def run_refinement_pipeline(
                     negative_depth_observations=neg_depth,
                     log_prefix=label,
                 )
+
+        # LOCAL PATCH (augenblick): drop observations off the masks, and virtual ones off the frame.
+        if masks:
+            filter_reconstruction_by_masks(
+                reconstruction, masks, log_prefix="real: "
+            )
+        if virtual_reconstruction is not None:
+            filter_reconstruction_by_masks(
+                virtual_reconstruction,
+                masks,
+                in_frame=True,
+                log_prefix="virtual: ",
+            )
 
         t_filter_end = time.perf_counter()
 

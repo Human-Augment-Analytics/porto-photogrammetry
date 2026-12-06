@@ -86,6 +86,8 @@ class BatchInferenceStar:
             predictions,
             batch["indexes"],
             batch["images_change"],
+            # LOCAL PATCH (augenblick): foreground masks from --mask_path, if any.
+            masks=batch.get("masks"),
         )
 
         result_dict = {

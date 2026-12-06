@@ -134,6 +134,19 @@ def get_args_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # LOCAL PATCH (augenblick): COLMAP-named masks for pose scores, SIFT and the pre-BA filter.
+    parser.add_argument(
+        "--mask_path",
+        default=None,
+        type=str,
+        help=(
+            "directory of COLMAP-style masks (<image_name>.png, 0 = ignore); "
+            "images without one are skipped, as in COLMAP; star pose scores count "
+            "only mask pixels, SIFT extraction is masked, and observations "
+            "outside the mask are dropped before BA"
+        ),
+    )
+
     parser.add_argument(
         "--camera_model",
         default="SIMPLE_PINHOLE",

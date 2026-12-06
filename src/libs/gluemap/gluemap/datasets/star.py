@@ -1,10 +1,13 @@
 import argparse
 import logging
+import os
 from typing import Any
 
 import networkx as nx
 import numpy as np
+import torch
 from lightglue import ALIKED
+from PIL import Image
 from tqdm import tqdm
 
 from gluemap.datasets.base import DemoBaseDataset
@@ -54,6 +57,9 @@ class BaseStarDataset(DemoBaseDataset):
             ).eval()
         ]
         self._extractors_device = None
+
+        # LOCAL PATCH (augenblick): COLMAP-named masks for mask-only pose scores.
+        self.mask_path = getattr(args, "mask_path", None)
 
         self.query_points: np.ndarray | None = None  # needs to be initialized
         self.valid_edges: list[tuple[int, int]] | np.ndarray | None = (
@@ -358,9 +364,50 @@ class BaseStarDataset(DemoBaseDataset):
             "query_points": query_points,
         }
 
+        # LOCAL PATCH (augenblick): masks at model resolution for pose scoring.
+        if self.mask_path:
+            batch["masks"] = self._load_masks(
+                indexes, images.shape[-2:], images_change
+            )
+
         if global_rotations is not None:
             batch["global_rotations"] = np.array(global_rotations)
             batch["global_centers"] = np.array(global_centers)
             batch["global_intrinsics"] = np.array(global_intrinsics)
 
         return batch
+
+    # LOCAL PATCH (augenblick): warp each image's mask into the resized, padded model grid.
+    def _load_masks(
+        self,
+        indexes: np.ndarray,
+        shape_hw: tuple[int, int],
+        images_change: list[list[float]],
+    ) -> torch.Tensor:
+        """Load ``<image_name>.png`` masks onto the model input grid.
+
+        Args:
+            indexes: Image indices of the star.
+            shape_hw: Model input ``(H, W)``.
+            images_change: Per-image ``[scale_x, scale_y, x_offset,
+                y_offset]`` from image preprocessing.
+
+        Returns:
+            Bool tensor ``(N, H, W)``; padding is ``False``, and an image
+            without a mask file is all ``True``.
+        """
+        H, W = int(shape_hw[0]), int(shape_hw[1])
+        out = torch.zeros(len(indexes), H, W, dtype=torch.bool)
+        for k, i in enumerate(indexes):
+            sx, sy, ox, oy = images_change[k]
+            path = os.path.join(self.mask_path, self.images_list[i] + ".png")
+            if not os.path.isfile(path):
+                out[k] = True
+                continue
+            mask = Image.open(path).convert("L")
+            w, h = round(mask.width * sx), round(mask.height * sy)
+            mask = mask.resize((w, h), Image.NEAREST)
+            ox, oy = int(ox), int(oy)
+            region = torch.from_numpy(np.asarray(mask) > 0)
+            out[k, oy:oy + h, ox:ox + w] = region[: H - oy, : W - ox]
+        return out

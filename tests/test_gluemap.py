@@ -202,13 +202,23 @@ def test_argv_with_options(installed, tmp_path):
     assert argv[argv.index("--intrinsics_mode") + 1] == "PER_CAMERA"
 
 
+def test_argv_passes_mask_path_only_when_given(installed, tmp_path):
+    w = {k: tmp_path / k for k in ("feedforward", "retrieval", "tracker")}
+    sfm = GluemapSfM(GluemapConfig())
+    assert "--mask_path" not in sfm.argv(Path("/imgs"), Path("/work"), w)
+    argv = sfm.argv(Path("/imgs"), Path("/work"), w, Path("/work/masks_colmap"))
+    assert argv[-2:] == ["--mask_path", "/work/masks_colmap"]
+
+
 def test_argv_flags_exist_upstream(installed, tmp_path):
     """Every flag we pass is one gluemap's own parser accepts (skipped until vendored)."""
     cli = pytest.importorskip("gluemap.utils.cli")
     w = {k: tmp_path / k for k in ("feedforward", "retrieval", "tracker", "dg")}
-    argv = GluemapSfM(GluemapConfig(max_num_tracks=10)).argv(Path("/i"), Path("/w"), w)
+    argv = GluemapSfM(GluemapConfig(max_num_tracks=10)).argv(Path("/i"), Path("/w"), w,
+                                                             Path("/m"))
     args = cli.get_args_parser().parse_args(argv[1:])
     assert args.chosen_model == "vggt" and args.force_load is False
+    assert args.mask_path == "/m"
 
 
 # --- run: work dir, copy-out, model selection -----------------------------------------
@@ -401,6 +411,162 @@ def test_use_masks_drops_background_points(ring_scene, installed, weights, node_
     masked = GluemapSfM(GluemapConfig(use_masks=True)).run(Scene(root), tmp_path / "masked")
     assert plain.num_points == total
     assert total - 40 <= masked.num_points < total
+
+
+def test_use_masks_hands_gluemap_colmap_named_masks(ring_scene, installed, weights,
+                                                    node_local, monkeypatch, tmp_path):
+    root, rec = write_ring_model(ring_scene, n_views=4)
+    (root / "masks/v02.png").unlink()  # GLUEMAP, like COLMAP, then skips v02
+    seen = {}
+
+    def refined(write_path, cmd):
+        if "--mask_path" in cmd:
+            mask_dir = Path(cmd[cmd.index("--mask_path") + 1])
+            seen["masks"] = sorted(p.name for p in mask_dir.iterdir())
+            seen["local"] = mask_dir.is_relative_to(node_local)
+            seen["linked"] = all(p.is_symlink() for p in mask_dir.iterdir())
+        (write_path / "gluemap_aba").mkdir()
+        rec.write(str(write_path / "gluemap_aba"))
+    monkeypatch.setattr(gm.process, "run", fake_gluemap(refined))
+    GluemapSfM(GluemapConfig()).run(Scene(root), tmp_path / "plain")
+    assert "masks" not in seen
+    GluemapSfM(GluemapConfig(use_masks=True)).run(Scene(root), tmp_path / "masked")
+    assert seen == {"masks": ["v01.jpg.png", "v03.jpg.png", "v04.jpg.png"], "local": True,
+                    "linked": True}
+
+
+def test_gluemap_mask_track_filter(ring_scene, tmp_path):
+    """The vendored pre-BA filter drops off-mask observations (needs the built pygluemap)."""
+    pytest.importorskip("pygluemap")
+    refinement = pytest.importorskip("gluemap.controllers.global_refinement")
+    import pycolmap
+
+    root = ring_scene(n_views=8, outliers=40)
+    rec = pycolmap.Reconstruction(str(root / "sparse/0"))
+    mask_dir = tmp_path / "masks_colmap"
+    mask_dir.mkdir()
+    names = sorted(image.name for image in rec.images.values())
+    for name in names[1:]:  # names[0] has no mask and stays unfiltered
+        (mask_dir / f"{name}.png").symlink_to(root / "masks" / f"{Path(name).stem}.png")
+    masks = refinement.load_colmap_masks(str(mask_dir), names)
+    assert sorted(masks) == names[1:]
+    unmasked_id = next(i for i, image in rec.images.items() if image.name == names[0])
+    unmasked_obs = {idx: p.point3D_id for idx, p in enumerate(rec.images[unmasked_id].points2D)
+                    if p.has_point3D()}
+    total = rec.num_points3D()
+
+    removed_obs, removed_tracks = refinement.filter_reconstruction_by_masks(rec, masks)
+    assert removed_obs > 0 and 0 < removed_tracks <= 40
+    assert rec.num_points3D() == total - removed_tracks
+    for point in rec.points3D.values():
+        assert point.track.length() >= 2
+        for elem in point.track.elements:
+            image = rec.images[elem.image_id]
+            if image.name in masks:
+                x, y = image.points2D[elem.point2D_idx].xy
+                assert masks[image.name][int(y), int(x)]
+    # The unmasked image loses observations only with whole tracks.
+    points2D = rec.images[unmasked_id].points2D
+    for idx, point3D_id in unmasked_obs.items():
+        if point3D_id in rec.points3D:
+            assert points2D[idx].point3D_id == point3D_id
+
+
+def test_gluemap_virtual_filter_drops_off_frame_observations(ring_scene):
+    """Virtual observations off the image go, with or without masks; real ones stay."""
+    pytest.importorskip("pygluemap")
+    refinement = pytest.importorskip("gluemap.controllers.global_refinement")
+    import pycolmap
+
+    rec = pycolmap.Reconstruction(str(ring_scene(n_views=8) / "sparse/0"))
+    image_id, image = next(iter(rec.images.items()))
+    moved = [idx for idx, p in enumerate(image.points2D) if p.has_point3D()][:5]
+    for idx in moved:
+        image.points2D[idx].xy = np.array([-3.0, 10.0])
+    assert all(image.points2D[idx].xy[0] == -3.0 for idx in moved)
+    real = pycolmap.Reconstruction(rec)
+
+    assert refinement.filter_reconstruction_by_masks(real, {}) == (0, 0)
+    removed_obs, _ = refinement.filter_reconstruction_by_masks(rec, {}, in_frame=True)
+    assert removed_obs >= len(moved)
+    assert not any(rec.images[image_id].points2D[idx].has_point3D() for idx in moved)
+    for point in rec.points3D.values():
+        for elem in point.track.elements:
+            x, y = rec.images[elem.image_id].points2D[elem.point2D_idx].xy
+            camera = rec.cameras[rec.images[elem.image_id].camera_id]
+            assert 0 <= x < camera.width and 0 <= y < camera.height
+
+
+def test_gluemap_skips_images_without_masks(tmp_path):
+    pytest.importorskip("pygluemap")
+    twoview = pytest.importorskip("gluemap.datasets.twoview")
+    images, masks = tmp_path / "images", tmp_path / "masks_colmap"
+    images.mkdir()
+    masks.mkdir()
+    for name in ("a.jpg", "b.jpg", "c.png"):
+        (images / name).touch()
+    for name in ("a.jpg", "c.png"):
+        (masks / f"{name}.png").touch()
+    args = SimpleNamespace(images_path=str(images), images_list=None, mask_path=None)
+    get = twoview.BaseTwoViewDataset._get_image_list
+    full, used = get(None, args)
+    assert len(full) == len(used) == 3
+    args.mask_path = str(masks)
+    full, used = get(None, args)
+    assert len(full) == 3
+    assert [Path(x).name for x in used] == ["a.jpg", "c.png"]
+
+
+def test_gluemap_masks_are_downsampled(tmp_path):
+    pytest.importorskip("pygluemap")
+    refinement = pytest.importorskip("gluemap.controllers.global_refinement")
+    from PIL import Image
+
+    mask = np.zeros((1500, 3000), dtype=np.uint8)
+    mask[:, 1500:] = 255
+    Image.fromarray(mask).save(tmp_path / "big.jpg.png")
+    loaded = refinement.load_colmap_masks(str(tmp_path), ["big.jpg", "none.jpg"])
+    assert list(loaded) == ["big.jpg"]
+    assert loaded["big.jpg"].shape == (512, 1024)
+    assert not loaded["big.jpg"][:, :511].any() and loaded["big.jpg"][:, 513:].all()
+
+
+def test_gluemap_pose_scores_count_only_mask_pixels():
+    torch = pytest.importorskip("torch")
+    cov = pytest.importorskip("gluemap.estimators.covisibility_extraction")
+    # View 1 is shifted half a frame, so only the left half of view 0 stays in frame.
+    H, W = 20, 40
+    ext = cov.CovisibilityExtraction()
+    K = torch.tensor([[W, 0, W / 2], [0, W, H / 2], [0, 0, 1.0]]).expand(1, 2, 3, 3).clone()
+    E = torch.eye(4).expand(1, 2, 4, 4).clone()
+    E[0, 1, 0, 3] = 0.5
+    wp = ext._convert_from_depth_to_world_points(torch.ones(1, 2, H, W, 1), E, K)
+    left = torch.zeros(1, H, W, dtype=torch.bool)
+    left[..., : W // 2] = True
+    assert ext._verify_by_reprojection(wp, E, K)[0][0, 1].item() == pytest.approx(0.5)
+    assert ext._verify_by_reprojection(wp, E, K, ref_mask=left)[0][0, 1].item() == pytest.approx(1.0)
+    assert ext._verify_by_reprojection(wp, E, K, ref_mask=~left)[0][0, 1].item() == 0.0
+    # The inlier mask feeding virtual tracks is unchanged by ref_mask.
+    assert torch.equal(ext._verify_by_reprojection(wp, E, K)[1],
+                       ext._verify_by_reprojection(wp, E, K, ref_mask=left)[1])
+
+
+def test_gluemap_star_masks_follow_resize_and_padding(tmp_path):
+    torch = pytest.importorskip("torch")
+    star = pytest.importorskip("gluemap.datasets.star")
+    from PIL import Image
+
+    mask = np.zeros((100, 200), dtype=np.uint8)
+    mask[:, 100:] = 255
+    Image.fromarray(mask).save(tmp_path / "a.jpg.png")
+    ds = star.BaseStarDataset.__new__(star.BaseStarDataset)
+    ds.mask_path, ds.images_list = str(tmp_path), ["a.jpg", "b.jpg"]
+    # Half-size resize, padded 10 rows on top into a 70 x 100 grid; b.jpg has no mask.
+    out = ds._load_masks(np.array([0, 1]), (70, 100), [[0.5, 0.5, 0, 10], [0.5, 0.5, 0, 10]])
+    assert out.shape == (2, 70, 100) and out.dtype == torch.bool
+    assert not out[0, :10].any() and not out[0, 60:].any()
+    assert not out[0, 10:60, :50].any() and out[0, 10:60, 50:].all()
+    assert out[1].all()
 
 
 # --- shared helper and CLI ------------------------------------------------------------

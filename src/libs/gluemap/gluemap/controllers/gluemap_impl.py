@@ -306,6 +306,8 @@ class GluemapPipeline:
                 camera_model=dataset_pair.camera_model,
                 skip_matching=False,
                 remove_existing=True,
+                # LOCAL PATCH (augenblick): forward --mask_path to SIFT extraction.
+                mask_path=getattr(args, "mask_path", None),
             )
         timing["sift_database"] = time.perf_counter() - t0
 

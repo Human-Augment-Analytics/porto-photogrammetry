@@ -1,10 +1,4 @@
 """GLUEMAP (colmap/gluemap): feed-forward star inference feeding COLMAP-style global mapping.
-
-Runs the vendored src/libs/gluemap's `gluemap-demo` console script as a subprocess, which
-isolates its sys.path prepends, torch.distributed init and GPU memory. The run writes into a
-node-local work dir (its SQLite databases SIGBUS on Lustre); the model and a few small
-artifacts are copied to output_dir/gluemap/, then the model is renamed, recoloured, optionally
-mask-filtered, and written to sparse/0/.
 """
 import importlib.util
 import logging
@@ -70,7 +64,8 @@ class GluemapConfig:
     valid_pose_threshold: float = field(default=0.05, metadata={
         "help": "Minimum covisible fraction for a pose to count as valid"})
     use_masks: bool = field(default=False, metadata={
-        "help": "Drop 3D points mostly observed outside masks/ (post-hoc; poses are unaffected)"})
+        "help": "Use masks for GLUEMAP's star pose scores, SIFT extraction and pre-BA track "
+                "filter, then drop 3D points mostly observed outside them"})
     mask_keep_frac: float = field(default=0.5, metadata={
         "help": "With --use_masks, keep a point when at least this fraction of its masked "
                 "observations fall inside the mask"})
@@ -249,7 +244,8 @@ class GluemapSfM(SfMMethod):
             logger.info(f"  {key} weights: {weights[key]}")
         return weights
 
-    def argv(self, images_dir: Path, work: Path, weights: dict[str, Path]) -> list[str]:
+    def argv(self, images_dir: Path, work: Path, weights: dict[str, Path],
+             mask_dir: Optional[Path] = None) -> list[str]:
         """The full gluemap-demo command; every flag this adapter owns is explicit."""
         c = self.config
 
@@ -279,6 +275,8 @@ class GluemapSfM(SfMMethod):
             cmd += ["--path_dg", str(weights["dg"])]
         if c.max_num_tracks is not None:
             cmd += ["--max_num_tracks", str(c.max_num_tracks)]
+        if mask_dir is not None:
+            cmd += ["--mask_path", str(mask_dir)]
         return cmd
 
     def run(self, scene: Scene, output_dir: Path) -> SfMResult:
@@ -322,8 +320,10 @@ class GluemapSfM(SfMMethod):
         logger.info(f"GLUEMAP work dir (node-local): {work}")
         succeeded = False
         try:
+            # GLUEMAP reads COLMAP-named masks and, like COLMAP, skips any image without one.
+            mask_dir = scene.link_colmap_masks(work / "masks_colmap") if c.use_masks else None
             with timer.stage("GLUEMAP"):
-                process.run(self.argv(images_dir, work, weights), cwd=work)
+                process.run(self.argv(images_dir, work, weights, mask_dir), cwd=work)
             succeeded = True
         finally:
             _copy_out(work / "out", raw, everything=c.keep_workdir or not succeeded)

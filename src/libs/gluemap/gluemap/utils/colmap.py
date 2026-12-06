@@ -629,6 +629,7 @@ def prepare_sift_database(
     camera_model: str = "SIMPLE_RADIAL",
     skip_matching: bool = False,
     remove_existing: bool = True,
+    mask_path: str | None = None,
 ) -> bool:
     """Extract SIFT features and match the given pairs into a COLMAP database.
 
@@ -650,6 +651,7 @@ def prepare_sift_database(
         skip_matching: If set, return immediately after feature extraction.
         remove_existing: If set, delete any existing database at the target
             path before writing.
+        mask_path: Optional directory of COLMAP masks (``<image_name>.png``).
 
     Returns:
         ``True`` on success.
@@ -678,6 +680,9 @@ def prepare_sift_database(
     # Extract the features for all images
     reader_opts = pycolmap.ImageReaderOptions()
     reader_opts.camera_model = camera_model
+    # LOCAL PATCH (augenblick): keep SIFT keypoints off masked-out pixels.
+    if mask_path:
+        reader_opts.mask_path = mask_path
     pycolmap.extract_features(
         datbase_dir,
         images_path,

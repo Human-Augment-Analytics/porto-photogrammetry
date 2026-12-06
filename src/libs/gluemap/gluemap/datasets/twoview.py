@@ -129,6 +129,26 @@ class BaseTwoViewDataset(DemoBaseDataset):
         else:
             img_list_used = img_list
 
+        # LOCAL PATCH (augenblick): like COLMAP, skip images with no mask under --mask_path.
+        mask_path = getattr(args, "mask_path", None)
+        if mask_path:
+            masked = [
+                x
+                for x in img_list_used
+                if os.path.isfile(
+                    os.path.join(
+                        mask_path,
+                        x.replace(args.images_path, "").strip("/") + ".png",
+                    )
+                )
+            ]
+            if len(masked) < len(img_list_used):
+                logger.warning(
+                    f"Skipping {len(img_list_used) - len(masked)} image(s) "
+                    f"with no mask in {mask_path}"
+                )
+            img_list_used = masked
+
         return img_list, img_list_used
 
     def _construct_pairs(
