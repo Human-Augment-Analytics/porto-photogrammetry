@@ -65,7 +65,8 @@ Exit codes, which SLURM guards depend on:
 ```
 core/     errors, Scene, config bridge, registry, process.run, StageTimer, Method ABC + mixins
 masking/  base (MaskMethod, MaskResult, write/postprocess helpers) + rembg, threshold, sam3
-sfm/      base (SfMMethod, SceneRefiner, link_dir) + vggt, dvlt, colmap, turntable, hull
+sfm/      base (SfMMethod, SceneRefiner, link_dir, drop_unsupported_frames) + vggt, dvlt,
+          colmap, glomap, gluemap, turntable, hull
 reconstruction/  base (ReconstructionMethod, SubprocessBackend, Stage, EvalParams,
           ResolutionParams) + the five backends
 eval/     split, metrics, nvs, mesh, scale — library + `python -m` mains, no registry

@@ -27,7 +27,8 @@ Landed: `augenblick-package-architecture.md` (the `src/augenblick` package and C
 `move-backends-to-src-libs.md` (relocating third-party backends under `src/libs/`),
 `masking-stage.md` (the `mask` stage, input mixins on `Method`), `sam3-masking-method.md`
 (the `sam3` mask method and its vendoring), `geosvr-reconstruction-backend.md` (the `geosvr`
-backend and its local patches).
+backend and its local patches), `gluemap-sfm-method.md` (`sfm gluemap`, its vendoring, patches
+and the turntable verification).
 
 ## Code comment and docstring style
 
@@ -54,7 +55,7 @@ scripts/        Per-GPU installers (auto_setup.sh + setup_{l40s,a100,a40,h100,b2
                 + download_morphosource_project.py
 constraints/    numpy-generation pip pins (numpy1.txt, numpy2.txt), selected by NUMPY_GENERATION
 src/libs/       Third-party code: vggt/, dvlt/, sugar/, 2dgs/, pgsr/, gaussian_wrapping/, geosvr/,
-                sam3/, light_glue/, pytorch3d/
+                milo/, gluemap/, sam3/, light_glue/, pytorch3d/
 src/utils/      Standalone helpers (visual_util.py)
 docs/           Protocol write-ups (eval-protocol.md, scale-protocol.md)
 hpg_slurm/      HiPerGator job scripts (see cluster-slurm.md)

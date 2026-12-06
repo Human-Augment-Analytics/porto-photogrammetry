@@ -26,13 +26,14 @@ or git history already records stay out. A fact about *the repo* goes in `MEMORY
 | [environment-and-gpu.md](MEMORY/environment-and-gpu.md) | Install via `scripts/`, per-GPU wrappers, numpy/build gotchas, submodules, GPU notes |
 | [data-morphosource.md](MEMORY/data-morphosource.md) | MorphoSource downloader: flags, project 000381689 contents, API gotchas |
 | [pipeline-masking.md](MEMORY/pipeline-masking.md) | The `mask` stage: contract, `rembg`/`threshold`/`sam3` methods, `--images` input, why it exists |
-| [pipeline-sfm.md](MEMORY/pipeline-sfm.md) | Data prep + all five SfM entry points with full flags (incl. turntable algorithm, hull carving) |
+| [pipeline-sfm.md](MEMORY/pipeline-sfm.md) | Data prep + all seven SfM entry points with full flags (incl. turntable algorithm, hull carving) |
 | [pipeline-reconstruction.md](MEMORY/pipeline-reconstruction.md) | The five reconstruction wrappers, their flags, and output paths |
 | [pipeline-evaluation.md](MEMORY/pipeline-evaluation.md) | The `eval` package: split, masked NVS metrics, mesh scoring, registration modes |
 | [pipeline-scale.md](MEMORY/pipeline-scale.md) | Metric scale from printed scale bars: inputs, windows, acceptance gates |
 | [scene-format.md](MEMORY/scene-format.md) | COLMAP scene layout, mask naming, end-to-end data flow |
 | [backend-vggt.md](MEMORY/backend-vggt.md) | VGGT architecture, utils, COLMAP conversion, coordinate conventions |
 | [backend-dvlt.md](MEMORY/backend-dvlt.md) | DVLT install, trimmed vendoring + local patches, weights licence |
+| [backend-gluemap.md](MEMORY/backend-gluemap.md) | GLUEMAP stages, B200-only build (stage 8c), vendoring + local patches, weights, turntable drift, cost |
 | [backend-sugar.md](MEMORY/backend-sugar.md) | SuGaR four-stage pipeline, extraction, components |
 | [backend-2dgs.md](MEMORY/backend-2dgs.md) | 2DGS surfels, losses, TSDF/marching-cubes extraction |
 | [backend-pgsr.md](MEMORY/backend-pgsr.md) | PGSR planar Gaussians, multi-view losses, TSDF meshing |
@@ -59,7 +60,7 @@ question is how different SfM initialisations interact with each mesh extractor.
 | Data acquisition | `scripts/download_morphosource_project.py` (MorphoSource project 000381689) |
 | Data preparation | `pipeline/preparation/prepare_uf_dataset.py` |
 | Masking | `augenblick mask {rembg,threshold,sam3}` — produces `masks/` from a flat images folder |
-| SfM | `augenblick sfm {vggt,dvlt,colmap,turntable,hull}` (VGGT takes `--use_ba`) |
+| SfM | `augenblick sfm {vggt,dvlt,colmap,glomap,gluemap,turntable,hull}` (VGGT takes `--use_ba`) |
 | Reconstruction | `augenblick recon {sugar,2dgs,pgsr,gw,geosvr,milo}` |
 | Baselines | Meshroom (`baseline/benchmark_meshroom.py`; `--from_sfm` reuses a COLMAP scene), RealityScan (external) |
 | Evaluation | `python -m augenblick.eval.{nvs,mesh,scale}` — not on the `augenblick` CLI |
@@ -117,12 +118,16 @@ stale `build/` dirs): [environment-and-gpu.md](MEMORY/environment-and-gpu.md).
 - `download_morphosource_project.py` defaults to a **seeded 3-specimen sample** (~3.2 GB), not
   the whole 869 GB project; `--dry-run` costs nothing and needs no API key.
 - All third-party backends live under `src/libs/` (`2dgs`, `pgsr`, `sugar`,
-  `gaussian_wrapping`, `geosvr`, `milo`, `vggt`, `dvlt`, `light_glue`, `pytorch3d`, `sam3`). First-party code is
+  `gaussian_wrapping`, `geosvr`, `milo`, `vggt`, `dvlt`, `gluemap`, `light_glue`, `pytorch3d`, `sam3`). First-party code is
   `src/augenblick/` (the package), `pipeline/preparation/`, and `src/utils/`.
-- `src/libs/{sam3,dvlt,geosvr,milo}` carry marked `LOCAL PATCH (augenblick)` edits (sam3 and dvlt
-  are also trimmed to inference) — never sync them wholesale from upstream; re-apply the patches
-  listed in pipeline-masking.md, backend-dvlt.md, backend-geosvr.md, backend-milo.md. Do not delete sam3's
+- `src/libs/{sam3,dvlt,geosvr,milo,gluemap}` carry marked `LOCAL PATCH (augenblick)` edits (sam3
+  and dvlt are also trimmed to inference, gluemap to the SfM path) — never sync them wholesale
+  from upstream; re-apply the patches listed in pipeline-masking.md, backend-dvlt.md,
+  backend-geosvr.md, backend-milo.md, backend-gluemap.md. Do not delete sam3's
   `perflib/fa3.py`, lazily imported on Hopper.
+- On HPG only `GPU=b200` carries GLUEMAP (`vggt` backbone); `gluemap_sfm.sbatch` defaults to B200.
+  On turntable scenes its poses drift: check every camera sees the object before `recon`
+  (backend-gluemap.md).
 - `augenblick mask sam3` is GPU-only and needs a checkpoint from the **gated** HF repo
   `facebook/sam3`; it takes a text `--prompt` (default `skeleton`).
 - Only `src/libs/light_glue`, `src/libs/pytorch3d`, and `src/libs/gaussian_wrapping/submodules/Depth-Anything-V2`

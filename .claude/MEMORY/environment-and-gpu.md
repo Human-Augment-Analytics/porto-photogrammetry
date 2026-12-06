@@ -70,6 +70,9 @@ compute capability.
   The vendored copy is renamed `diff_gaussian_rasterization_radegs`; keep it renamed on any
   resync, and check any new backend's extension names against the env before building.
 - `PYTORCH3D_WHEEL=<url>` — install a prebuilt pytorch3d instead of the source build.
+- `SKIP_GLUEMAP=1` — skip stage 8c, which installs conda Ceres 2.2.0 `cpugpl` + METIS with the
+  env's Eigen and Boost held, and builds `pygluemap` against an off-path pybind11 3.0.2. A
+  failure is a WARN. Only `augenblick_b200` carries it today ([backend-gluemap.md](backend-gluemap.md)).
 
 ### GeoSVR dependencies: keep `transformers` aligned with the hub pin
 
@@ -174,6 +177,8 @@ The editable installs carry their own dependency lists, which the constraint fil
 - `src/libs/dvlt` — stage 4/9, `--no-deps` for the same reason; every dep it lists is already a
   `requirements.txt` entry (backend-dvlt.md).
 - `src/libs/pytorch3d` — `install_requires=["iopath"]`.
+- `src/libs/gluemap` — `dependencies = []` (local patch); its Python deps are a
+  `requirements.txt` block, and its C++ deps (Ceres, METIS) come from conda in stage 8c.
 - `tetra_triangulation` — `trimesh>=3.20.2`.
 - The CUDA extensions (ten rasterizers plus `svraster_cuda`) declare **no** Python deps; they are unaffected by numpy pins
   (though they must be rebuilt against the installed torch).
@@ -211,8 +216,8 @@ package is the inner `vggt/`). An editable install made from the old `src/` must
 index (`git ls-files --stage | awk '$1=="160000"'`); edits inside them do not commit with this
 repo. **`src/libs/sugar` is not a submodule** (older docs claimed it was); it is vendored
 in-tree, as are `src/libs/2dgs`, `src/libs/pgsr`, `src/libs/gaussian_wrapping`, `src/libs/vggt`,
-and the trimmed, locally patched `src/libs/sam3`, `src/libs/dvlt`, `src/libs/geosvr` and
-`src/libs/milo`.
+and the trimmed, locally patched `src/libs/sam3`, `src/libs/dvlt`, `src/libs/geosvr`,
+`src/libs/milo` and `src/libs/gluemap`.
 
 ## GPU notes
 

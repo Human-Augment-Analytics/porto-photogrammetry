@@ -4,6 +4,10 @@ Meta's Visual Geometry Grounded Transformer. Weights (~4 GB) auto-download from
 `facebook/VGGT-1B` on HuggingFace on first run. Vendored in-tree (not a git submodule);
 installed editable from `src/libs/vggt` (package root), importable package is `src/libs/vggt/vggt/`.
 
+It also serves `sfm gluemap` in place of GLUEMAP's own pin (`44b3afb`; outputs bitwise identical).
+Keep `VGGT()`'s parameters and `pose_enc` stable, and re-run that parity check after any resync
+([backend-gluemap.md](backend-gluemap.md)).
+
 ## Model architecture (`src/libs/vggt/vggt/models/`)
 
 **`vggt.py` — VGGT class**

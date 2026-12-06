@@ -1,9 +1,9 @@
 # Data Preparation and SfM Entry Points
 
 All SfM paths emit the same COLMAP scene layout — see [scene-format.md](scene-format.md). Every
-method takes `--scene <dir> --output <dir>`. Three build a model from images alone (`vggt`,
-`dvlt`, `colmap`); two are `SceneRefiner`s that need an existing `sparse/0/` (`turntable`,
-`hull`).
+method takes `--scene <dir> --output <dir>`. Five build a model from images alone (`vggt`,
+`dvlt`, `colmap`, `glomap`, `gluemap`); two are `SceneRefiner`s that need an existing
+`sparse/0/` (`turntable`, `hull`).
 
 ## Data preparation
 
@@ -122,6 +122,30 @@ model with the most registered images to `sparse/0/`.
   makes GW's Gaussians leave every frustum (`compute_3D_filter` then crashes on an empty
   `max()`). Cameras with a handful of points can still land far out; that is reported as a
   GLOMAP failure, not filtered.
+
+## GLUEMAP → COLMAP (`augenblick sfm gluemap`)
+
+```bash
+augenblick sfm gluemap --scene <dir> --output <dir> \
+    [--use_masks] [--mask_keep_frac 0.5] [--skip_doppelgangers] [--coarse_only] \
+    [--camera_model {SIMPLE_PINHOLE,PINHOLE}] [--intrinsics_mode {SHARED,PER_FOLDER,PER_CAMERA}] \
+    [--num_neighbors 100] [--num_track_per_img 1024] [--max_num_tracks N] [--batch_size 30] \
+    [--valid_pose_threshold 0.05] [--keep_workdir]
+```
+
+Global SfM over VGGT star predictions (vendored `src/libs/gluemap`, `vggt` backbone only). B200
+env only; elsewhere `validate()` exits 2 with `GLUEMAP_UNAVAILABLE` before any GPU work. Writes
+`sparse/0/` from GLUEMAP's `gluemap_aba/` (`coarse/` with `--coarse_only`) and keeps both under
+`<output>/gluemap/`.
+
+- `images/` must be flat, with suffixes GLUEMAP reads (`.png .jpg .jpeg .bmp .tiff`).
+- `--use_masks` masks SIFT, filters tracks before each BA and weights pose scores by the masks,
+  then drops points mostly observed off them; **images without a mask are skipped**, as in
+  COLMAP. Masks do not fix turntable drift.
+- Pinhole only: GLUEMAP sets no distortion.
+- **Check camera/point consistency before `recon`**: on turntable scene 14 every GLUEMAP run
+  failed it and GW's texture step crashed. Details, cost and patches:
+  [backend-gluemap.md](backend-gluemap.md).
 
 ## Turntable refinement (`augenblick sfm turntable`, added `44d02b7`, BA in `0b5b069`)
 

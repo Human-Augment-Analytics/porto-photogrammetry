@@ -53,6 +53,7 @@ Both dirs carry the same set unless a row says otherwise.
 | `vggt_ba_sfm.sbatch` | Same with `--use_ba` |
 | `dvlt_sfm.sbatch` | DVLT -> COLMAP; **HPG only**, refuses any `GPU` but `rtx6000` (the only env carrying DVLT) |
 | `colmap_sfm.sbatch` | Masked COLMAP SfM |
+| `gluemap_sfm.sbatch` | GLUEMAP -> COLMAP; **HPG only**, defaults to `GPU=b200` (the only env carrying it); weights from `TORCH_HOME`/`HF_HOME`; takes `SFM_TAG=` |
 | `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
 | `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
 | `recon.sbatch` | `BACKEND=2dgs\|sugar\|pgsr\|gw\|geosvr`, `SFM=<name>` picks the input SfM |
