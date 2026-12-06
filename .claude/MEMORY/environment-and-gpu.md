@@ -73,6 +73,12 @@ compute capability.
 - `SKIP_GLUEMAP=1` — skip stage 8c, which installs conda Ceres 2.2.0 `cpugpl` + METIS with the
   env's Eigen and Boost held, and builds `pygluemap` against an off-path pybind11 3.0.2. A
   failure is a WARN. Only `augenblick_b200` carries it today ([backend-gluemap.md](backend-gluemap.md)).
+- `SKIP_BLAST3R=1` — skip stage 8d: `torch-scatter` from the PyG wheel index for the installed
+  torch (source build as fallback), then a **non-editable** `pip install --no-deps
+  --no-build-isolation src/libs/blast3r` after `rm -rf src/libs/blast3r/build`. Non-editable
+  because an editable build writes the CUDA `.so` files into the shared source tree, where the
+  other env's build would replace them; edits under `src/libs/blast3r` therefore need a
+  reinstall. A failure is a WARN ([backend-blast3r.md](backend-blast3r.md)).
 
 ### GeoSVR dependencies: keep `transformers` aligned with the hub pin
 
@@ -179,6 +185,9 @@ The editable installs carry their own dependency lists, which the constraint fil
 - `src/libs/pytorch3d` — `install_requires=["iopath"]`.
 - `src/libs/gluemap` — `dependencies = []` (local patch); its Python deps are a
   `requirements.txt` block, and its C++ deps (Ceres, METIS) come from conda in stage 8c.
+- `src/libs/blast3r` — `dependencies = []` (local patch). `roma`, `pyaml` and `asmk` (pinned git
+  SHA; builds its shipped `hamming.c` without Cython) are `requirements.txt` lines; `torch-scatter`
+  comes from stage 8d, because its wheel is per torch/CUDA build.
 - `tetra_triangulation` — `trimesh>=3.20.2`.
 - The CUDA extensions (ten rasterizers plus `svraster_cuda`) declare **no** Python deps; they are unaffected by numpy pins
   (though they must be rebuilt against the installed torch).
@@ -217,7 +226,7 @@ index (`git ls-files --stage | awk '$1=="160000"'`); edits inside them do not co
 repo. **`src/libs/sugar` is not a submodule** (older docs claimed it was); it is vendored
 in-tree, as are `src/libs/2dgs`, `src/libs/pgsr`, `src/libs/gaussian_wrapping`, `src/libs/vggt`,
 and the trimmed, locally patched `src/libs/sam3`, `src/libs/dvlt`, `src/libs/geosvr`,
-`src/libs/milo` and `src/libs/gluemap`.
+`src/libs/milo`, `src/libs/gluemap` and `src/libs/blast3r`.
 
 ## GPU notes
 

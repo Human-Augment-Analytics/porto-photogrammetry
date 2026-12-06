@@ -1,8 +1,8 @@
 # Data Preparation and SfM Entry Points
 
 All SfM paths emit the same COLMAP scene layout — see [scene-format.md](scene-format.md). Every
-method takes `--scene <dir> --output <dir>`. Five build a model from images alone (`vggt`,
-`dvlt`, `colmap`, `glomap`, `gluemap`); two are `SceneRefiner`s that need an existing
+method takes `--scene <dir> --output <dir>`. Six build a model from images alone (`vggt`,
+`dvlt`, `colmap`, `glomap`, `gluemap`, `blast3r`); two are `SceneRefiner`s that need an existing
 `sparse/0/` (`turntable`, `hull`).
 
 ## Data preparation
@@ -146,6 +146,27 @@ env only; elsewhere `validate()` exits 2 with `GLUEMAP_UNAVAILABLE` before any G
 - **Check camera/point consistency before `recon`**: on turntable scene 14 every GLUEMAP run
   failed it and GW's texture step crashed. Details, cost and patches:
   [backend-gluemap.md](backend-gluemap.md).
+
+## BLASt3R → COLMAP (`augenblick sfm blast3r`)
+
+```bash
+augenblick sfm blast3r --scene <dir> --output <dir> \
+    [--use_masks] [--size 512] [--kpt_spacing 8] [--max_reproj_error 2.0] \
+    [--retrieval_mode coreset_fps_30] [--num_retrieved_images 40] [--no-mono_cam] [--seed 0] [--save_scene]
+```
+
+BLASt3R's offline pipeline in-process (vendored `src/libs/blast3r`, installed **non-editable**: edits
+there need a reinstall). B200 env only; elsewhere `validate()` exits 2 with `BLAST3R_UNAVAILABLE`.
+Writes a track-backed `sparse/0/` with one PINHOLE camera at the original size; `--save_scene` also
+keeps upstream's `blast3r/scene.pth` (network frame).
+
+- `images/` flat, `.jpg .jpeg .png`, one size, EXIF orientation 1, both sides divisible by 16.
+- `--max_reproj_error` is in **network** px (2.0 ≈ 24 original px at `--size 512`).
+- `--use_masks` drops images without a mask (logged) and observations off the masks before pose
+  init. On turntable scenes it leaves the track graph disconnected and the run fails.
+- **Turntable scenes: poses are wrong** (scene 14: 62° median pairwise rotation error vs dvlt).
+  Run the camera check before `recon`. Details, frame map, cost, patches:
+  [backend-blast3r.md](backend-blast3r.md).
 
 ## Turntable refinement (`augenblick sfm turntable`, added `44d02b7`, BA in `0b5b069`)
 
