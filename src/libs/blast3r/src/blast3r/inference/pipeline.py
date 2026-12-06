@@ -31,7 +31,16 @@ def run_inference(views, depther, matcher,
                   optim_memory=False,
                   denoise_depth=False,
                   on_init=None,
+                  return_sparse=False,
+                  track_filter=None,
                   **BA_args):
+    """LOCAL PATCH (augenblick): two opt-in hooks for the `sfm blast3r` adapter.
+
+    return_sparse: also return the tracks, (n_tracks, n_views, 2) in the network frame with
+        NaN where unobserved, and their bundle-adjusted 3D points (n_tracks, 3), as numpy.
+    track_filter: a callable taking and returning that tracks tensor, applied before pose
+        init; it may set observations to NaN. Tracks left with fewer than 2 views are dropped.
+    """
     assert isinstance(views, dict)
     assert 'img' in views and 'true_shape' in views
     n_imgs = len(views['img'])
@@ -53,6 +62,9 @@ def run_inference(views, depther, matcher,
                                 num_retrieved_images=num_retrieved_images,
                                 retrieval_mode=retrieval_mode,
                                 optim_memory=optim_memory)
+        if track_filter is not None:  # LOCAL PATCH (augenblick)
+            tracks = track_filter(tracks)
+            tracks = tracks[torch.isfinite(tracks).all(-1).sum(1) >= 2]
         print(f'>> Gathered {len(tracks)} tracks from {n_imgs} images')
 
     views = [init_view(get_at(views, i), conf[i], ptmap[i], multidepth[i], depth_mode,
@@ -88,6 +100,9 @@ def run_inference(views, depther, matcher,
     views = update_views(to_numpy(views), new_rigs.to('numpy'))
     if denoise_depth:
         views = denoise_views(views)
+    if return_sparse:  # LOCAL PATCH (augenblick)
+        assert len(new_pts3d) == len(tracks)
+        return views, to_numpy(tracks), to_numpy(new_pts3d)
     return views
 
 
