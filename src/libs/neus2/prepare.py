@@ -75,7 +75,8 @@ def main(argv=None) -> None:
         rays = scene_io.pixel_rays(intrinsic, record["rotation"], scene_io.raster_mask(masks[stem], size))
         return scene_io.ray_distances(np.asarray(record["position"]), rays, centre)
 
-    distances = np.concatenate(scene_io.parallel(view_distances, list(by_stem)))
+    # Held-out silhouettes are evaluation labels, not reconstruction inputs.
+    distances = np.concatenate(scene_io.parallel(view_distances, train))
     if len(distances) == 0:
         raise SceneError("every mask is empty; nothing to bound")
     r_mask = float(np.percentile(distances, scene_io.MASK_PERCENTILE))
