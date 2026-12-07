@@ -104,8 +104,3 @@ Most are unmarked. The backend files add only details that are specific to one m
 | Records the views it used, for `eval.nvs --require-complete` (`record_selection`) | 2DGS, PGSR, GW, GeoSVR, MILo |
 | Keeps an existing `points3D.ply` | PGSR, GW, MILo |
 | Starts no GUI server | SuGaR, 2DGS, GW, MILo |
-
-## Reference runtimes
-
-138 images at 6240x4160 with masks, end to end on an A100 PCIe 40 GB: COLMAP+SuGaR ~80 min ·
-COLMAP+2DGS ~40 min · COLMAP+PGSR ~70 min · COLMAP+GW ~65 min · Meshroom ~60 min.

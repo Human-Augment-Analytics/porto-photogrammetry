@@ -112,7 +112,3 @@ initialisation ablation.
 - With a `split.json` it uses **training views only**, so held-out views never leak into the init
   (`--no-use_split` overrides).
 - `mask_pool max` is the conservative outer bound but measurably inflates the hull. The default is `decimate`.
-
-## Reference runtimes
-
-138 images at 6240x4160 with masks, B200 80 GB: COLMAP ~10 min · VGGT ~3 min · VGGT+BA ~15 min.
