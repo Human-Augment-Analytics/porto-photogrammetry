@@ -1,68 +1,54 @@
 # `src/libs/2dgs/` — 2D Gaussian Splatting
 
-2D surfel primitives instead of 3D Gaussians for better surface geometry. Custom CUDA rasterizer
-`diff-surfel-rasterization` under `submodules/`.
+Uses 2D surfels instead of 3D Gaussians for better surface geometry. Its CUDA rasterizer is
+`submodules/diff-surfel-rasterization`. Run its `train.py` and `render.py` from `src/libs/2dgs`.
 
-## Training
+## Differences from vanilla 3DGS
 
-```bash
-cd src/libs/2dgs
-python train.py -s <scene_path> -m <model_output_path> \
-    [--iterations 30000] [--test_iterations 7000 30000] [--save_iterations 7000 30000]
-```
+Parameters are in `arguments/__init__.py`, defaults in brackets.
 
-Differences from vanilla 3DGS:
-- **Surfel rasterization** — 2D oriented disks; produces `rend_normal`, `rend_alpha`,
-  `surf_depth`, `surf_normal`, `rend_dist`.
-- **Normal consistency loss** (`lambda_normal`, default 0.05) — rendered normal vs. the
-  depth-derived pseudo-surface normal; enabled after iter 7000.
-- **Distortion loss** (`lambda_dist`, default 0.0) — ray-along-distortion regularizer for
-  tighter depth distributions; enabled after iter 3000.
-- **`depth_ratio`** (PipelineParams, default 0.0) — blends expected (0.0) and median (1.0)
-  depth. Median for bounded scenes, expected for unbounded.
-- **Mask support** — with `gt_alpha_mask`, background pixels are set to `bg_color` in the GT and
-  alpha is concatenated as a 4th supervision channel.
+- **Surfel rasterization** of oriented disks. Outputs `rend_normal`, `rend_alpha`, `surf_depth`,
+  `surf_normal`, `rend_dist`.
+- **Normal consistency loss** (`lambda_normal`, 0.05): rendered normal vs. the depth-derived normal.
+  Active after iteration 7000.
+- **Distortion loss** (`lambda_dist`, 0.0): tightens the depth distribution along each ray. Active
+  after iteration 3000.
+- **`depth_ratio`** (0.0): blends expected (0) and median (1) depth. Use median for bounded scenes and
+  expected for unbounded ones.
+- **`opacity_cull`** (0.05): opacity pruning threshold.
+- **Masks**: with `gt_alpha_mask`, GT background pixels become `bg_color`, and alpha is a 4th
+  supervision channel.
+- `render_items` lists what the GUI can show: RGB, Alpha, Normal, Depth, Edge, Curvature.
 
-### Local additions: silhouette and hull losses (off by default)
+## Local additions: silhouette and hull losses
 
-Two terms added in-tree (`eb6d464`), both inert at their defaults:
+Added in `eb6d464`, off by default:
 
-- **`lambda_mask_hull`** (0) — one-sided loss `relu(alpha - dilate(mask))`: penalises opacity
-  *outside* the GT silhouette, max-pool-dilated by `mask_dilate_kernel` (9) so it kills floaters
-  without eroding concavities. Needs masks.
-- **`lambda_hull`** (0) + **`hull_sdf_path`** — penalises Gaussian centres whose signed distance
-  to a precomputed visual-hull SDF grid is positive (outside), weighted by opacity, annealed
-  linearly from `lambda_hull` at `hull_anneal_start_iter` (500) to 0 at
-  `hull_anneal_end_iter` (15000). The grid is an `.npz` with `sdf [D,H,W]` (z,y,x order) and
-  `lo`/`hi` bounds; nothing in-tree writes one (`sfm hull` emits a point cloud and mesh, not an
-  SDF), so the term is only reachable with an externally built grid.
+- **`lambda_mask_hull`**: the one-sided loss `relu(alpha - dilate(mask))` penalises opacity *outside* the
+  GT silhouette. Max-pool dilation by `mask_dilate_kernel` removes floaters without eroding concavities.
+  Needs masks.
+- **`lambda_hull`** + **`hull_sdf_path`**: penalises Gaussian centres outside a precomputed visual-hull SDF,
+  weighted by opacity. The weight falls linearly to 0 between the two `hull_anneal_*` iterations. The grid is
+  an `.npz` with `sdf [D,H,W]` (z,y,x order) and `lo`/`hi` bounds. **Nothing in the tree writes one**:
+  `sfm hull` emits a point cloud and a mesh.
 
-Both are exposed on `augenblick recon 2dgs` under the same names.
+Another local patch (unmarked): `utils/mesh_utils.py` limits `num_cluster` to the cluster count, and rejects an
+empty mesh.
 
-## Rendering + mesh extraction
+## Mesh extraction
 
-```bash
-cd src/libs/2dgs
-python render.py -m <model_path> \
-    [--iteration -1] [--skip_train] [--skip_test] [--skip_mesh] \
-    [--voxel_size -1.0]   \  # auto if negative
-    [--depth_trunc -1.0]  \  # auto = 2 * bounding-sphere radius
-    [--sdf_trunc -1.0]    \  # auto = 5 * voxel_size
-    [--num_cluster 50] [--unbounded] [--mesh_res 1024] [--render_path]
-```
+`GaussianExtractor` (`utils/mesh_utils.py`) has two modes:
 
-`GaussianExtractor` (`utils/mesh_utils.py`):
-- **Bounded (default)** — TSDF fusion over rendered depth, bounding sphere auto-estimated from
-  camera poses. Writes `fuse.ply` + `fuse_post.ply`.
-- **Unbounded (`--unbounded`)** — marching cubes with spatial contraction
-  (`utils/mcube_utils.py`). Writes `fuse_unbounded.ply`. Experimental.
+- **Bounded (default)**: TSDF fusion of rendered depth, with a bounding sphere estimated from the cameras.
+  Writes the raw `fuse.ply` beside the final mesh. Negative values are automatic: `depth_trunc` = 2 ×
+  bounding-sphere radius, `sdf_trunc` = 5 × `voxel_size`.
+- **`--unbounded`** (experimental): marching cubes with spatial contraction (`utils/mcube_utils.py`).
+  Writes `fuse_unbounded.ply`.
 
-## Key parameters (`arguments/__init__.py`)
+Wrapper facts:
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `lambda_normal` | 0.05 | Normal consistency weight |
-| `lambda_dist` | 0.0 | Distortion loss weight |
-| `opacity_cull` | 0.05 | Opacity pruning threshold |
-| `depth_ratio` | 0.0 | Expected (0) vs median (1) depth blend |
-| `render_items` | RGB, Alpha, Normal, Depth, Edge, Curvature | GUI-visualisable quantities |
+- `--mesh_res` is 1024 upstream. At the wrapper's value, TSDF on a ~660-image scene peaked at 97 GiB RSS.
+  `recon.sbatch`'s default memory was too small, 192 gb was enough.
+- `--skip_train_export` skips the per-training-view PNGs (tens of GB at full resolution). Meshing is
+  unaffected.
+- The render stage gets `--skip_test` unless `--eval` is set.

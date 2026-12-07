@@ -1,9 +1,15 @@
 # Data Preparation and SfM Entry Points
 
-All SfM paths emit the same COLMAP scene layout — see [scene-format.md](scene-format.md). Every
-method takes `--scene <dir> --output <dir>`. Three build a model from images alone (`vggt`,
-`dvlt`, `colmap`); two are `SceneRefiner`s that need an existing `sparse/0/` (`turntable`,
-`hull`).
+Every method writes a [COLMAP scene](scene-format.md). `vggt` and `dvlt` also write `sparse/0/points.ply`. Their
+flag semantics are in the linked backend files.
+
+| Method | Cameras and points from | Tracks |
+|---|---|---|
+| [`vggt`](backend-vggt.md) | one forward pass, or BA with `--use_ba` | only with `--use_ba` |
+| [`dvlt`](backend-dvlt.md) | one forward pass | no |
+| `colmap`, `glomap` | masked SIFT, incremental or global mapping | yes |
+| `turntable` | an exact turntable rig fitted to the input scene | yes |
+| `hull` | the input scene, with a new init cloud | as the input |
 
 ## Data preparation
 
@@ -12,61 +18,28 @@ python pipeline/preparation/prepare_uf_dataset.py <input_dir> \
     [--out <output_dir>] [--mode {copy,move,symlink}] [--include-unmatched]
 ```
 
-Splits a flat directory of mixed images and masks (`<stem>.JPG` + `<stem>.jpg.mask.png`) into
-`images/` + `masks/`. Images normalised to `.jpg`, masks to `.png` named after the image stem.
+Splits mixed images and masks (`<stem>.JPG` + `<stem>.jpg.mask.png`) into `images/*.jpg` + `masks/<stem>.png`.
 
-## VGGT → COLMAP (`augenblick sfm vggt`)
+- It searches **recursively**, so one run merges all `cameraN/` folders of a specimen into one scene. Repeated
+  stems get their folder name as a prefix.
+- If subdirectories hold images, it ignores images at the top level.
+- It drops images without a mask, unless you pass `--include-unmatched`.
+- The default output is `<input_dir>_organized`, beside the input.
+
+## VGGT (`augenblick sfm vggt`)
 
 ```bash
-augenblick sfm vggt \
-    --scene <dir>                \  # must contain images/
-    --output <dir>               \
+augenblick sfm vggt --scene <dir> --output <dir> \
     [--use_masks] [--mask_erode_px 3] [--seed 42] \
     [--conf_perc_thresh 25.0]    \  # depth-confidence percentile floor, both modes
-    [--use_ba]                   \  # VGGSfM tracker + pycolmap BA
+    [--use_ba]                   \  # tracks + bundle adjustment
     [--shared_camera] [--camera_type SIMPLE_PINHOLE] \
     [--max_reproj_error 32.0] [--vis_thresh 0.2] \
     [--min_inlier_per_frame 16] [--min_valid_frames 0.6] \  # BA inlier floors
     [--query_frame_num 24] [--max_query_pts 4096] [--no-fine_tracking]
 ```
 
-Runs VGGT inference, writes `sparse/0/`, exports `points.ply`, and **symlinks** `images/` (plus
-`masks/`, when the input has them) into the output rather than copying — so an output scene breaks
-if its input moves. Logs per-stage runtimes (model load, inference, tracking+BA) and a total.
-
-`--use_masks` does two things: masks zero VGGT's `depth_conf` outside the subject in both modes,
-and under `--use_ba` they also filter the tracker's query points, dropping any that land on
-background. `mask_erode_px` (default 3) shrinks the foreground first, so detectors firing on the
-silhouette seam do not seed tracks that drift onto the turntable. A frame with no mask is
-unconstrained, not empty. Loaders never composite masks into the image; RGBA inputs flatten onto
-black — 0 reads as "nothing here" downstream — masked or not.
-
-- **No BA (default):** VGGT depth + camera predictions directly; filter by `conf_perc_thresh`,
-  random-subsample to 100k points, write PINHOLE cameras at 518 px, then rescale to original
-  resolution.
-- **With `--use_ba`:** VGGSfM tracker for correspondences, then `pycolmap.bundle_adjustment()`.
-  Operates at 1024 px internally; supports SIMPLE_PINHOLE and shared-camera modes.
-
-`conf_perc_thresh` (default 25) is a percentile of VGGT's `depth_conf` map, taken over pixels with
-confidence > 0 (masking zeroes the background; VGGT's own confidence is > 1) and turned into one
-absolute floor per run, read in both modes: without BA it selects which depth pixels become 3D
-points; with BA the tracker samples the same map at each query point and drops the ones below it.
-Two traps: the BA-path filter is skipped entirely unless more than 512 query points clear it, so a
-low-confidence frame keeps all of them; and earlier runs used an absolute floor (hardcoded 1.2,
-then `conf_thres_value` 2.0), so they are not comparable to percentile-filtered ones.
-
-BA drops a frame with fewer than `min_inlier_per_frame` surviving tracks instead of aborting, and
-skips BA outright unless `min_valid_frames` — a *fraction* of the frame count, not a count — still
-clear that floor. Masking starves frames, so these are the knobs to reach for when
-`--use_masks --use_ba` produces nothing. A dropped frame still lands in `sparse/0/` at its raw
-VGGT pose with no observations, so `num_reg_images()` counts it.
-
-README's benchmarked BA invocation overrides the defaults:
-`--use_ba --shared_camera --max_reproj_error 32 --max_query_pts 1048576 --query_frame_num 8`.
-
-Model/geometry internals: [backend-vggt.md](backend-vggt.md).
-
-## DVLT → COLMAP (`augenblick sfm dvlt`)
+## DVLT (`augenblick sfm dvlt`)
 
 ```bash
 augenblick sfm dvlt --scene <dir> --output <dir> \
@@ -75,73 +48,46 @@ augenblick sfm dvlt --scene <dir> --output <dir> \
     [--checkpoint nvidia/dvlt] [--seed 42]
 ```
 
-NVIDIA's Deja View looping transformer: the same contract as VGGT *without* BA. One forward
-pass gives camera-to-world poses, intrinsics and depth unprojected through those poses, written
-as a PINHOLE, per-image-camera model plus `sparse/0/points.ply`; `images/` (and `masks/`) are
-symlinked like VGGT.
-
-- `--inference_steps` is the recurrent loop count K, a model-constructor argument; outside the
-  evaluated 8–16 it warns and proceeds.
-- `--img_size` is the long edge fed to the network, then **centre-cropped** to multiples of 14
-  (not VGGT's square pad). `_to_original` maps cameras and 2D points back per image, so VGGT's
-  rescale helper does not apply.
-- `--conf_perc_thresh` is a percentile over *valid* pixels (finite, not padding and, with
-  `--use_masks`, masked-in), so masking does not shift the cutoff. Same semantics as VGGT's.
-- `--use_masks` only drops points; `--mask_pose_fit` (requires `--use_masks`) also weights the
-  pose fit by the masks, via a vendored local patch.
-- `--decode_chunk_size` exists because decoding all frames at once overflows CUDA 32-bit
-  indexing on ~276-frame scenes; chunking does not change the output.
-- Weights `nvidia/dvlt` come from the HF hub into `$HF_HOME`. Vendoring and licence:
-  [backend-dvlt.md](backend-dvlt.md).
-
-## Masked COLMAP (`augenblick sfm colmap`)
+## Masked COLMAP and GLOMAP (`augenblick sfm colmap|glomap`)
 
 ```bash
-augenblick sfm colmap --scene <dir> --output <dir> \
+augenblick sfm {colmap,glomap} --scene <dir> --output <dir> \
     [--max_image_size 2400] [--camera_model SIMPLE_PINHOLE]
 ```
 
-pycolmap-based (not the `colmap` CLI): `extract_features` with
-`ImageReaderOptions.mask_path` → `match_exhaustive` → `incremental_mapping`, then writes the
-model with the most registered images to `sparse/0/`.
+Uses the pycolmap API, not the `colmap` CLI: `extract_features` with `ImageReaderOptions.mask_path` →
+`match_exhaustive` → mapping. It writes the model with the most registered images to `sparse/0/`.
 
-- `images/` and `masks/` are **symlinked** into the output dir, not copied.
-- COLMAP expects a mask named `<image_name>.png` (i.e. `foo.jpg.png`), so the script builds a
-  `masks_colmap/` dir of symlinks renamed `<stem>.jpg.png`. Same trick in the turntable script.
-- `camera_mode=PER_IMAGE`, `num_threads=8`, no undistortion step.
-- Prints `COLMAP_FAIL` and exits 2 if no model reconstructs; otherwise `COLMAP_DONE`.
+- `colmap` uses `incremental_mapping`. `glomap` uses `pycolmap.global_mapping`. If pycolmap lacks that, it
+  fails with `GLOMAP_UNAVAILABLE` (verified with PyCOLMAP 4.1.1).
+- `camera_mode=PER_IMAGE`, one thread per available CPU, no undistortion.
+- Logs `COLMAP_DONE` / `GLOMAP_DONE`. Fails with `COLMAP_FAIL` / `GLOMAP_FAIL` if no model reconstructs.
 
-## Turntable refinement (`augenblick sfm turntable`, added `44d02b7`, BA in `0b5b069`)
+## Turntable refinement (`augenblick sfm turntable`)
 
-Post-processes an **existing COLMAP scene** (it needs `sparse/0/` as input, so run VGGT/COLMAP
-first) by fitting an exact turntable rig — fixed rotation axis, constant angular step — and
-re-solving poses on circular orbits.
+Fits a fixed rotation axis and a constant angular step, then re-solves the poses on circular orbits.
 
 ```bash
-augenblick sfm turntable \
-    --scene <existing_colmap_scene> --output <dir> \
+augenblick sfm turntable --scene <existing_colmap_scene> --output <dir> \
     [--use_masks] [--camera_regex 'camera\d+'] [--step_deg <float>] \
     [--max_image_size 2400] [--retriangulate {auto,tracks,sift}] \
     [--max_reproj <px>] [--rig_ba {auto,on,off}] [--rig_ba_iters 3]
 ```
 
-Flow:
-1. Group images into physical cameras by `--camera_regex` (default `camera\d+`), order within a
-   group by the last integer in the filename (`order_key`).
-2. `fit_axis_step()` — SVD-fit a plane to each group's camera centres for the axis; angular step
-   from a least-squares slope of unwrapped angle vs. frame index, median across groups.
-3. Step **sign is ambiguous**: both `+step` and `-step` are fitted and the one with lower centre
-   error wins (skipped when `--step_deg` is given).
-4. Retriangulation mode: `auto` picks `tracks` when the input mean track length >= 3.0, else
-   falls back to masked SIFT (`sift`).
-5. `tracks` mode: optional rig-constrained BA (`rig_ba`, resection–intersection rounds) refines
-   axis/step/rig, then `apply_track_preserving()` re-triangulates existing tracks against the
-   fixed poses with an adaptive reprojection threshold (default `2.5x` the median). Cameras are
-   rewritten as SIMPLE_PINHOLE.
-6. `sift` mode: masked SIFT + exhaustive matching, per-group shared focal (median), then batched
-   DLT triangulation.
+1. Group images into physical cameras by `--camera_regex`. Order each group by the last integer in the filename
+   (`order_key`).
+2. `fit_axis_step()` fits a plane to each group's camera centres (SVD) for the axis. The step is the
+   least-squares slope of unwrapped angle vs. frame index, median across groups.
+3. The step's **sign is ambiguous**. Fit `+step` and `-step` and keep the lower centre error (skipped with
+   `--step_deg`).
+4. `--retriangulate auto` picks `tracks` when the input's mean track length is ≥ 3.0, else `sift`.
+5. `tracks`: optional rig-constrained BA (resection–intersection rounds) refines axis, step and rig. Then
+   `apply_track_preserving()` re-triangulates the existing tracks against the fixed poses. The reprojection
+   threshold defaults to 2.5x the median, at least 2 px. Cameras become SIMPLE_PINHOLE.
+6. `sift`: masked SIFT + exhaustive matching, per-group shared focal (median), then
+   `pycolmap.triangulate_points` against the fixed poses.
 
-`--use_masks` auto-enables when `<input>/masks/` exists. `--rig_ba off` exists for ablations.
+`--use_masks` turns on automatically when the input has `masks/`. `--rig_ba off` exists for ablations.
 
 ## Visual-hull initialisation (`augenblick sfm hull`)
 
@@ -154,23 +100,19 @@ augenblick sfm hull --scene <existing_colmap_scene_with_masks> --output <dir> \
     [--no-refine_bounds] [--no-write_normals]
 ```
 
-A `SceneRefiner` that also **requires `masks/`**. It space-carves the silhouettes through the
-input poses (a voxel survives when ≥ `tau` of the cameras that see it vote inside the mask),
-meshes the result, samples and colours `n_points` on it, and writes them, with normals, as
-`sparse/0/points3D.ply`. Poses, intrinsics, `points3D.bin` and `split.json` are copied through
-unchanged and the media symlinked, so output differs from input **only in the init cloud**: an
-initialisation ablation with everything else held fixed. `visual_hull.ply` is also written
-unless `--no-save_mesh`.
+Carves the silhouettes through the input poses: a voxel survives when ≥ `tau` of
+the cameras that see it vote inside the mask. It meshes the result, samples and colours `n_points` on it, and
+writes them with normals as `sparse/0/points3D.ply`. It also writes `visual_hull.ply`.
 
-- The grid is sized from the trimmed SfM cloud; `auto_bounds` grows and re-carves when the hull
-  touches the boundary, and `refine_bounds` re-carves on a grid tightened onto the hull.
-- With a `split.json` it carves and colours from **training views only** (`--no-use_split` to
-  override), so held-out views never leak into the init.
-- `mask_pool max` is the conservative outer bound but measurably inflates the hull; `decimate`
-  is the default for that reason.
-- **Which backends see the cloud:** 2DGS, SuGaR's 3DGS step and GW load
-  `sparse/0/points3D.ply` in preference to `points3D.bin` (GW was patched not to overwrite it);
-  PGSR reads `sparse/points3D.ply` from its flattened copy. **GeoSVR builds its points from
-  `points3D.bin`**, which the hull leaves unchanged, and uses them only for the scene bound, so a
-  hull scene trains GeoSVR exactly like its input SfM.
+Poses, intrinsics, `points3D.bin` and `split.json` pass through unchanged, which makes it a clean
+initialisation ablation.
 
+- The trimmed SfM cloud sizes the grid. `auto_bounds` grows it and re-carves when the hull touches the
+  boundary. `refine_bounds` re-carves on a grid tightened onto the hull.
+- With a `split.json` it uses **training views only**, so held-out views never leak into the init
+  (`--no-use_split` overrides).
+- `mask_pool max` is the conservative outer bound but measurably inflates the hull. The default is `decimate`.
+
+## Reference runtimes
+
+138 images at 6240x4160 with masks, B200 80 GB: COLMAP ~10 min · VGGT ~3 min · VGGT+BA ~15 min.
