@@ -17,7 +17,7 @@ from .multidepth import compute_pts3d_multidepths
 from .results import get_at, init_view
 from .rigs import gather_pts3d, init_last_pose, init_poses_minspan_tree, update_views
 from .timing import timer
-from .tracks import OnlineMatcher, StoredFlows, compute_tracks, find_keypoints, gather_data_from_dense_tracks, rm_duplicated_tracks, rm_redundant_tracks
+from .tracks import BACKGROUND, OnlineMatcher, StoredFlows, compute_tracks, find_keypoints, gather_data_from_dense_tracks, rm_duplicated_tracks, rm_redundant_tracks
 
 
 @torch.inference_mode()
@@ -33,13 +33,16 @@ def run_inference(views, depther, matcher,
                   on_init=None,
                   return_sparse=False,
                   masks=None,
+                  mask_fill=BACKGROUND,
                   **BA_args):
-    """LOCAL PATCH (augenblick): two opt-in hooks for the `sfm blast3r` adapter.
+    """LOCAL PATCH (augenblick): opt-in hooks for the `sfm blast3r` adapter.
 
     return_sparse: also return the tracks, (n_tracks, n_views, 2) in the network frame with
         NaN where unobserved, and their bundle-adjusted 3D points (n_tracks, 3), as numpy.
-    masks: one bool (H, W) tensor per image, in the network frame; matches off the masks are
-        removed before keypoints are selected (StoredFlows.apply_masks).
+    masks: one bool (H, W) tensor per image, in the network frame. Retrieval and matching see
+        the images blanked off the masks; matches off the masks are then removed before
+        keypoints are selected (see compute_tracks). Depth prediction sees the full images.
+    mask_fill: the blank value, where -1 is black and 1 is white. Unused without masks.
     """
     assert isinstance(views, dict)
     assert 'img' in views and 'true_shape' in views
@@ -62,7 +65,7 @@ def run_inference(views, depther, matcher,
                                 num_retrieved_images=num_retrieved_images,
                                 retrieval_mode=retrieval_mode,
                                 optim_memory=optim_memory,
-                                masks=masks)  # LOCAL PATCH (augenblick)
+                                masks=masks, mask_fill=mask_fill)  # LOCAL PATCH (augenblick)
         print(f'>> Gathered {len(tracks)} tracks from {n_imgs} images')
 
     views = [init_view(get_at(views, i), conf[i], ptmap[i], multidepth[i], depth_mode,

@@ -158,7 +158,8 @@ def test_exif_rotated_image_is_rejected(scene, installed):
 
 
 @pytest.mark.parametrize("bad", [{"size": 500}, {"size": 0}, {"kpt_spacing": 0},
-                                 {"num_retrieved_images": 0}, {"max_reproj_error": 0.0}])
+                                 {"num_retrieved_images": 0}, {"max_reproj_error": 0.0},
+                                 {"mask_fill": 255.0}, {"mask_fill": float("nan")}])
 def test_out_of_range_config_is_rejected(scene, installed, bad):
     with pytest.raises(ValueError):
         Blast3rSfM(Blast3rConfig(**bad)).validate(scene)
@@ -403,6 +404,43 @@ def stored_flows(shape, flows):
     return stored
 
 
+def blank_views(n, shape):
+    """The part of BLASt3R's views that masking reads: all-zero tokenised images."""
+    import torch
+
+    return {"img": torch.zeros(n, shape[0] * shape[1] // 256, 3, 16, 16)}
+
+
+@needs_blast3r
+def test_matcher_input_is_blanked_off_the_masks(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from blast3r.image import detokenize
+    from blast3r.inference import tracks as upstream
+    from blast3r.utils.geometry import xy_grid
+
+    H, W = 32, 48
+    masks = [torch.zeros(H, W, dtype=torch.bool) for _ in range(2)]
+    masks[0][3:20, 5:40] = True                             # not aligned to the 16 px tokens
+    masks[1][10:30, 20:25] = True
+    grid = xy_grid(W, H, device="cpu") + 0.5
+    seen = []
+
+    def matcher(model, views, **kwargs):
+        seen.append(views["img"])
+        return stored_flows((H, W), {(0, 1): (grid, torch.ones(H, W))})
+    monkeypatch.setattr(upstream, "get_absolute_flow", matcher)
+    views = blank_views(2, (H, W))
+    upstream.compute_tracks(None, views, kpt_spacing=8, masks=masks)
+    upstream.compute_tracks(None, views, kpt_spacing=8, masks=masks, mask_fill=-1.1)
+    upstream.compute_tracks(None, views, kpt_spacing=8)
+    for images, fill in ((seen[0], Blast3rConfig().mask_fill), (seen[1], -1.1)):
+        for image, mask in zip(images, masks):
+            pixels = detokenize(image, (H, W), chan_dim=-3)
+            assert torch.equal(pixels == 0, mask.expand(3, H, W))
+            assert torch.allclose(pixels[:, ~mask], torch.tensor(fill))
+    assert seen[2] is views["img"] and not views["img"].any()  # unmasked path and input untouched
+
+
 @needs_blast3r
 def test_apply_masks_removes_matches_off_either_mask():
     torch = pytest.importorskip("torch")
@@ -445,7 +483,7 @@ def test_masked_tracks_survive_a_zoomed_background_match(monkeypatch):
     def tracks(**kwargs):
         stored = stored_flows((H, W), {(0, 1): (grid, peak), (0, 2): (zoomed, peak)})
         monkeypatch.setattr(upstream, "get_absolute_flow", lambda *a, **k: stored)
-        return upstream.compute_tracks(None, None, kpt_spacing=8, **kwargs)
+        return upstream.compute_tracks(None, blank_views(3, (H, W)), kpt_spacing=8, **kwargs)
 
     def at_peak(found):
         return found[(found[:, 0] == torch.tensor([12.5, 16.5])).all(-1)]
@@ -466,7 +504,54 @@ def test_empty_mask_gives_no_tracks(monkeypatch):
     stored = stored_flows((32, 48), {(0, 1): (grid, torch.ones(32, 48))})
     monkeypatch.setattr(upstream, "get_absolute_flow", lambda *a, **k: stored)
     empty = [torch.zeros(32, 48, dtype=torch.bool)] * 2
-    assert upstream.compute_tracks(None, None, kpt_spacing=8, masks=empty).shape == (0, 2, 2)
+    found = upstream.compute_tracks(None, blank_views(2, (32, 48)), kpt_spacing=8, masks=empty)
+    assert found.shape == (0, 2, 2)
+
+
+@needs_blast3r
+def test_masked_scale_ignores_flow_that_is_not_a_match():
+    """A keypoint beside a masked match must not look zoomed because of that match's flow."""
+    torch = pytest.importorskip("torch")
+    from blast3r.utils.geometry import xy_grid
+
+    H, W = 32, 48
+    grid = xy_grid(W, H, device="cpu") + 0.5
+    flow = grid.clone()
+    flow[:, 21:, 0] += 15                                   # from x = 21 on it lands off the mask
+    masks = [torch.zeros(H, W, dtype=torch.bool) for _ in range(2)]
+    masks[0][4:28, 4:40] = True
+    masks[1][4:28, 4:24] = True
+    stored = stored_flows((H, W), {(0, 1): (flow, torch.ones(H, W))})
+    stored.apply_masks(masks)
+    kpts = (torch.tensor([16, 16]), torch.tensor([12, 20]))
+    assert stored.get_tracks(0, kpts)[1][1, 1] > 2          # upstream's estimate
+    assert torch.equal(stored.get_tracks(0, kpts, masked=True)[1], torch.ones(2, 2))
+
+
+@needs_blast3r
+@pytest.mark.parametrize("zoom, kept", [(0.9, True), (1.5, False)])
+def test_remove_far_kpts_with_masks_tolerates_whole_pixel_flow(monkeypatch, zoom, kept):
+    """Sources survive 25 farther views despite rounding; one 1.5x closer view drops them."""
+    torch = pytest.importorskip("torch")
+    from blast3r.inference import tracks as upstream
+    from blast3r.utils.geometry import xy_grid
+
+    H, W, n = 32, 48, 26
+    grid = xy_grid(W, H, device="cpu") + 0.5
+    centre = torch.tensor([W / 2, H / 2])
+    peak = torch.exp(-((grid - torch.tensor([24.5, 16.5])) ** 2).sum(-1) / 8)
+    generator = torch.Generator().manual_seed(0)
+    flows = {}
+    for tgt in range(1, n):
+        scale = zoom if tgt == 1 else 0.9
+        shift = torch.rand(2, generator=generator)
+        flows[0, tgt] = (((grid - centre) * scale + centre + shift).floor() + 0.5, peak)
+    stored = stored_flows((H, W), flows)
+    monkeypatch.setattr(upstream, "get_absolute_flow", lambda *a, **k: stored)
+    masks = [torch.ones(H, W, dtype=torch.bool)] * n
+    found = upstream.compute_tracks(None, blank_views(n, (H, W)), kpt_spacing=8, masks=masks)
+    at_peak = (found[:, 0] == torch.tensor([24.5, 16.5])).all(-1)
+    assert bool(at_peak.any()) is kept
 
 
 # --- CLI ------------------------------------------------------------------------------
@@ -476,10 +561,10 @@ def test_cli_exposes_every_field():
 
     args = build_parser().parse_args(["sfm", "blast3r", "--scene", "s", "--output", "o",
                                       "--size", "1024", "--no-mono_cam", "--use_masks",
-                                      "--max_reproj_error", "3", "--save_scene"])
+                                      "--max_reproj_error", "3", "--save_scene", "--mask_fill", "-1"])
     config = Blast3rSfM.from_namespace(args).config
     assert (config.size, config.mono_cam, config.use_masks, config.max_reproj_error,
-            config.save_scene) == (1024, False, True, 3.0, True)
+            config.save_scene, config.mask_fill) == (1024, False, True, 3.0, True, -1.0)
     assert {f.name for f in dataclasses.fields(Blast3rConfig)} <= set(vars(args))
     assert Blast3rSfM.from_namespace(build_parser().parse_args(
         ["sfm", "blast3r", "--scene", "s", "--output", "o"])).config.mono_cam

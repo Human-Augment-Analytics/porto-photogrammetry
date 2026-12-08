@@ -11,9 +11,14 @@ from scipy.cluster.hierarchy import linkage as scipy_linkage, fcluster
 
 from blast3r.utils.device import get_device_str, todevice, to_numpy, isfinite, zeros_like, ones_like, concat, contiguous, cumsum, clone
 from blast3r.utils.geometry import xy_grid, bilinear_sampling
-from blast3r.image import detokenize
+from blast3r.image import detokenize, tokenize
 from blast3r.retrieval.processor import IncrementalRetriever
 from blast3r.models import CausalTrack3R
+
+# LOCAL PATCH (augenblick): used only when compute_tracks is given masks.
+BACKGROUND = 1.       # white (images are in [-1, 1]); beat upstream's bg_bias, -1.1, on scene 14
+SCALE_RADIUS = 2      # flows are whole pixels, so +-1 px differences only resolve steps of 0.5
+SCALE_TOLERANCE = 0.1 # a view must look this much closer before it vetoes the source view
 
 
 @dataclass
@@ -674,17 +679,19 @@ class StoredFlows:
         assert accu is not None, f'no stored flow for {src_frame=}'
         return accu
 
-    def get_local_scaling(self, abs_flow, kpts):
+    def get_local_scaling(self, abs_flow, kpts, valid=None, radius=1):
+        # LOCAL PATCH (augenblick): `valid`, a bool (H, W) map of the real matches. A scale that
+        # would read any other flow is unknown and returned as 1. The defaults are upstream's.
         H, W = abs_flow.shape[:2]
         X = abs_flow[..., 0]
         Y = abs_flow[..., 1]
 
         ky, kx = kpts
-        ky_0 = (ky - 1).clip(min=0)
-        ky_1 = (ky + 1).clip(max=H-1)
+        ky_0 = (ky - radius).clip(min=0)
+        ky_1 = (ky + radius).clip(max=H-1)
 
-        kx_0 = (kx - 1).clip(min=0)
-        kx_1 = (kx + 1).clip(max=W-1)
+        kx_0 = (kx - radius).clip(min=0)
+        kx_1 = (kx + radius).clip(max=W-1)
 
         # gradients: compute (d/dy, d/dx)
         dX_dy = (X[ky_1,kx] - X[ky_0,kx]) / (ky_1 - ky_0)
@@ -701,10 +708,14 @@ class StoredFlows:
 
         # “Zoom factor” as isotropic linear scale (nonnegative):
         zoom_linear = torch.sqrt(detJ.clip(min=0))  # shape (H,W)
+        if valid is not None:  # LOCAL PATCH (augenblick)
+            known = valid[ky_0,kx] & valid[ky_1,kx] & valid[ky,kx_0] & valid[ky,kx_1]
+            zoom_linear = torch.where(known, zoom_linear, 1.)
         return zoom_linear.nan_to_num_()
 
-    def get_tracks(self, src_frame, kpts, min_len=2):
+    def get_tracks(self, src_frame, kpts, min_len=2, masked=False):
         # conceptually, returns abs_flow[src_frame, :, kpts]
+        # LOCAL PATCH (augenblick): `masked` measures scales from real matches only
         assert len(kpts) == 2, 'kpts should be (ky, kx)'
         n_kpts = len(kpts[0])
         xy = torch.full((n_kpts, self.n_imgs, 2), float('inf'), device=self.device)
@@ -719,7 +730,8 @@ class StoredFlows:
             is_valid = (score[kpts] > 0)
 
             xy[:, tgt] = torch.where(is_valid[:,None], flow[kpts], float('inf'))
-            sc[:, tgt] = is_valid * self.get_local_scaling(flow, kpts)
+            scaling_kw = dict(valid=score > 0, radius=SCALE_RADIUS) if masked else {}
+            sc[:, tgt] = is_valid * self.get_local_scaling(flow, kpts, **scaling_kw)
 
         # only keep long tracks
         good = ((sc > 0).sum(1) >= min_len) # is defined in all frames
@@ -777,7 +789,25 @@ def find_keypoints(views, abs_flow, spacing=16, start_frame=0):
     return todevice(keypoints, abs_flow.device)
 
 
-def compute_tracks(model, views, kpt_spacing=16, remove_far_kpts=True, optim_memory=False, force_dtype=torch.float32, masks=None, **retrieval_kw):
+def blank_background(views, masks, fill=BACKGROUND):
+    """LOCAL PATCH (augenblick): a copy of `views` whose images are `fill` off the masks.
+
+    Retrieval and matching then see the object alone. Upstream's own switch for this
+    (manage_foreground) is unusable: its apply_mask assigns into a temporary copy.
+    masks: one bool (H, W) tensor per image, in the network frame.
+    fill: in image units, where -1 is black and 1 is white.
+    """
+    img = views['img'].clone() # (n_imgs, hw, 3, P, P)
+    assert len(masks) == len(img), f'{len(masks)} masks for {len(img)} images'
+    for i, mask in enumerate(masks):
+        off = torch.from_numpy(tokenize(~to_numpy(mask), img.shape[-1], chan_dim=None))
+        img[i].masked_fill_(off[:,None].to(img.device), fill)
+    return dict(views, img=img)
+
+
+def compute_tracks(model, views, kpt_spacing=16, remove_far_kpts=True, optim_memory=False, force_dtype=torch.float32, masks=None, mask_fill=BACKGROUND, **retrieval_kw):
+    if masks is not None:  # LOCAL PATCH (augenblick)
+        views = blank_background(views, masks, mask_fill)
     # inference with the model
     abs_flow = get_absolute_flow(model, views, optim_memory=optim_memory, **retrieval_kw)
     if masks is not None:  # LOCAL PATCH (augenblick)
@@ -790,11 +820,13 @@ def compute_tracks(model, views, kpt_spacing=16, remove_far_kpts=True, optim_mem
     scales = [] # (n_tracks, n_views)
     for frame, kpts in enumerate(keypoints):
         # create tracks from the keypoints
-        xy, scale = abs_flow.get_tracks(frame, kpts, min_len=2)
+        xy, scale = abs_flow.get_tracks(frame, kpts, min_len=2, masked=masks is not None)
 
         if remove_far_kpts:
             # keep only tracks that are zoomed in the most
             is_kpt_zoomed = (scale.argmax(1) == frame)
+            if masks is not None:  # LOCAL PATCH (augenblick)
+                is_kpt_zoomed = (scale <= (1 + SCALE_TOLERANCE) * scale[:,frame,None]).all(1)
             xy = xy[is_kpt_zoomed]
             scale = scale[is_kpt_zoomed]
 

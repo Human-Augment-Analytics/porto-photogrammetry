@@ -68,8 +68,11 @@ class Blast3rConfig:
         "help": "Drop an observation reprojecting further than this, in network pixels "
                 "(about 12 original pixels each at --size 512 on a 6240-pixel image)"})
     use_masks: bool = field(default=False, metadata={
-        "help": "Discard images without a mask, and remove matches outside the masks before "
-                "keypoints are selected"})
+        "help": "Discard images without a mask, blank the background for retrieval and matching, "
+                "and remove matches outside the masks before keypoints are selected"})
+    mask_fill: float = field(default=1.0, metadata={
+        "help": "With --use_masks, the value the matcher sees off the masks: 1 is white, -1 is "
+                "black; -1.1 is BLASt3R's own out-of-range background value"})
     seed: int = field(default=0, metadata={
         "help": "Seed for the retrieval coreset; the BA kernels still use atomics, so runs "
                 "are not bit-reproducible"})
@@ -278,6 +281,9 @@ class Blast3rSfM(SfMMethod):
         if not c.max_reproj_error > 0:
             raise ValueError(f"--max_reproj_error must be > 0, got {c.max_reproj_error}")
 
+        if not -1.1 <= c.mask_fill <= 1.1:
+            raise ValueError(f"--mask_fill must be in [-1.1, 1.1], got {c.mask_fill}")
+
         entries = [p for p in scene.images_dir.iterdir() if not p.name.startswith(".")]
         unseen = [p.name for p in entries if not p.name.lower().endswith(IMAGE_SUFFIXES)]
         if unseen:
@@ -464,6 +470,7 @@ class Blast3rSfM(SfMMethod):
             net_masks = [torch.from_numpy(network_mask(masks[Path(name).stem], fmap))
                          for name in names]
             cover = [float(m.float().mean()) for m in net_masks]
+            logger.info(f"[blast3r] matcher background value {c.mask_fill:g}")
             logger.info(f"[blast3r] masks cover min/median/max {min(cover):.1%}/"
                         f"{float(np.median(cover)):.1%}/{max(cover):.1%} of the network frame")
 
@@ -479,7 +486,7 @@ class Blast3rSfM(SfMMethod):
         with blast3r_timer.time("total"):
             out_views, tracks, points = run_inference(
                 views, depther, matcher, device="cuda", return_sparse=True,
-                masks=net_masks, **options)
+                masks=net_masks, mask_fill=c.mask_fill, **options)
         summary = blast3r_timer.summary()
         logger.info(f"[blast3r] timing: {summary}")
         logger.info(f"[blast3r] {len(tracks)} tracks; peak GPU memory "
