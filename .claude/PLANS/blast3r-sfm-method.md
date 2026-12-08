@@ -36,9 +36,9 @@ Implementation spec. Once landed, the code wins and the durable description move
 | 6 Adapter `sfm/blast3r.py` | Done, with deviations below |
 | 7 `tests/test_blast3r.py` | Done |
 | 8 sbatch + Snakemake arm | sbatch done; Snakemake arm not applied to the live run trees |
-| Verification | Done 2026-12-06; checks 4 and 7 fail (turntable), see below |
+| Verification | Done 2026-12-08; check 4 fails (specimen flip), check 7 runs with extra flags, see below |
 
-### Deviations and results (2026-12-06)
+### Deviations and results (2026-12-08)
 
 - **Model builder:** the adapter builds the COLMAP model itself (`build_reconstruction`), not with
   VGGT's `batch_np_matrix_to_pycolmap`: that writer loops in Python over frames × tracks and its
@@ -46,10 +46,11 @@ Implementation spec. Once landed, the code wins and the durable description move
 - **Check 1:** the 0.5 % / 0.1° tolerance is unattainable: same-seed upstream runs differ by up to
   3 % focal and 22°. Adapter and upstream share identical BA inputs; passed on that basis.
 - **Check 2:** `cy` is 2073.9, not 2080 (crop offset 2; 170·4160/341).
-- **Check 4:** scene 14 poses are wrong (62° median pairwise rotation error vs dvlt), and `colmap`
-  is broken there, so dvlt is the baseline, as in the GLUEMAP verification.
-- **Check 7:** `--use_masks` fails on scenes 14 and 11: the filter leaves 4.5 % / 0.1 % of
-  observations and upstream's pose init raises on the disconnected track graph.
+- **Check 4:** fails. `colmap` is the right baseline after all: the specimen was turned over halfway
+  through scenes 11 and 14, and dvlt, GLUEMAP and BLASt3R miss it. The earlier dvlt-based numbers are void.
+- **Check 7:** `track_filter` (2e, step 6) was replaced by `StoredFlows.apply_masks`, on the flows before
+  keypoint selection. `--use_masks` alone still disconnects the track graph, because upstream's
+  `remove_far_kpts` drops ~99 % of specimen tracks; `--keep_far_kpts` was added to the adapter.
 - **Licence of roma:** BSD-3-Clause (`pip show`).
 - **asmk pin:** in `requirements.txt` without a comment header, as GLUEMAP's block was in `965c836`.
 - **pytest:** not in the env; side-installed under `$VERIFY/_install/pytest-target`.

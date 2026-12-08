@@ -131,7 +131,7 @@ stale `build/` dirs): [environment-and-gpu.md](MEMORY/environment-and-gpu.md).
   (backend-gluemap.md).
 - `src/libs/blast3r` is installed **non-editable** (its CUDA `.so`s would otherwise land in the
   shared tree): after editing it, rerun stage 8d or `pip install --no-deps --no-build-isolation
-  src/libs/blast3r`. B200 env only; its poses are wrong on turntable scenes (backend-blast3r.md).
+  src/libs/blast3r`. B200 env only; it misses a specimen turned over mid-scan (backend-blast3r.md).
 - `augenblick mask sam3` is GPU-only and needs a checkpoint from the **gated** HF repo
   `facebook/sam3`; it takes a text `--prompt` (default `skeleton`).
 - Only `src/libs/light_glue`, `src/libs/pytorch3d`, and `src/libs/gaussian_wrapping/submodules/Depth-Anything-V2`

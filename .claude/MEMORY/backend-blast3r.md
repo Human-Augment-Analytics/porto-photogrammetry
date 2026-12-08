@@ -44,12 +44,13 @@ Upstream `naver/blast3r` @ `a5ab1a7`, trimmed to the 38-module static import clo
 `git show --stat 7a79cea`). A runtime audit hook confirmed nothing outside it is imported.
 Removed: `scripts/` (incl. `run_offline.py`), `eval/`, `viz.py`, `utils/atomic.py`, `assets/`, docs.
 
-Local patches, each marked `LOCAL PATCH (augenblick)` (`a0f4cc1`); re-apply after any re-vendor:
+Local patches, each marked `LOCAL PATCH (augenblick)` ; re-apply after any re-vendor:
 
 | Where | Change |
 |---|---|
 | `pyproject.toml` | `requires-python >=3.10`; `dependencies = []`; no `readme` (README trimmed) |
-| `inference/pipeline.py::run_inference` | `track_filter=None`: callable applied to tracks right after `compute_tracks`, then tracks with < 2 views dropped (backs `--use_masks`). `return_sparse=False`: also return `(tracks, new_pts3d)`, which upstream discards. Both off = upstream behaviour |
+| `inference/pipeline.py::run_inference` | `masks=None`: network-frame bool masks, passed to `compute_tracks`. `return_sparse=False`: also return `(tracks, new_pts3d)`, which upstream discards. Both off = upstream behaviour |
+| `inference/tracks.py` | `StoredFlows.apply_masks`, called by `compute_tracks` before `find_keypoints`: a match whose source pixel (mask eroded 1 px) or landing point is off the masks gets score 0, upstream's "no match" |
 
 ## Weights
 
@@ -64,15 +65,16 @@ retrieval), `naver/blast3r-depth` @ `a28c2f6` (1.3 GB). Never committed.
   `x_orig = (x_net + off) / s` per axis, with `s = round(W·scale)/W`; offsets come from upstream's
   own `resize_and_crop(..., return_transform=True)` on a blank image. So `cy` = 170·4160/341 =
   **2073.9, not 2080**. Pixel centres are +0.5 in both BLASt3R and COLMAP. EXIF orientation ≠ 1,
-  mixed image sizes and sizes not divisible by 16 are refused in `validate()`.
+  mixed image sizes and a `--size` not divisible by 16 are refused in `validate()`.
 - **Own model builder**, not VGGT's `batch_np_matrix_to_pycolmap`: VGGT's writer loops in Python
   over frames × tracks (too slow at BLASt3R's track counts) and its depth-sign check fires too
   late. `build_reconstruction` keeps observations with z > 0 and reprojection < `max_reproj_error`
   **network** px (2.0 ≈ 24 original px at 512), one PINHOLE camera (`mono_cam`), points from BA's
   `new_pts3d`. ~4 s for 1.4M observations.
 - **`--use_masks`**: images with no mask (`masks_by_stem`) are left out of a node-local `$TMPDIR`
-  symlink dir and logged; the `track_filter` NaNs every observation off the masks before pose init.
-  The adapter logs the share dropped. See "Turntable scenes" for why this currently fails there.
+  symlink dir and logged; each mask is resized and cropped like its image, then applied to the
+  flows before keypoints are selected, so `remove_far_kpts` and the ≥ 2 view rule see only
+  specimen matches. It usually also needs `--kpt_spacing 4` or `--keep_far_kpts` (below).
 - BA defaults come from upstream's `base_parser` (`max_iters=100`, `weight_z=[1e-4]`, `pnorm=1`,
   `huber_delta=0.5`, ...), pinned by `test_blast3r.py`; `bundle_adjustment`'s own signature
   defaults differ (`weight_z=0.1`) and are never used.
@@ -81,23 +83,38 @@ retrieval), `naver/blast3r-depth` @ `a28c2f6` (1.3 GB). Never committed.
   runs on a 30-image subset differ by up to 3% focal and 22° rotation. On 276 images two runs
   differ by 3.3° / 1.7° (pairwise rotation / translation direction, median).
 
-## Turntable scenes: wrong poses (scene 14, 2026-12)
+## Turntable scenes: usable only within one specimen position (2026-12)
 
-Unmasked, ~96% of BLASt3R's observations land on the static backdrop, which contradicts the
-specimen's rotation. Scene 14 vs dvlt, pairwise rotation / translation-direction error (median):
-**62° / 31°** (GLUEMAP: 3.4° / 7.6°); camera1's ring collapses; the camera check
-([backend-gluemap.md](backend-gluemap.md)) fails for 26 camera3 images. `--size 1024` is no better (86° / 44°) at 4× time and
-GPU memory. The 30-image subset is worse (75° / 59°).
+Scenes 11 and 14 are two 360° turns at 8° per image, with the **specimen turned over between them**
+(visible in the photos; after about image 46 of each ring). `colmap` recovers the flip (2717 / 1803
+points seen on both sides, ~1 px error) and is the reference. **dvlt, GLUEMAP and BLASt3R all miss
+it**, so never score against dvlt here. Median pairwise rotation / translation-direction error vs
+`colmap`, degrees:
 
-`--use_masks` cannot help as built: the specimen fills 3–9% of the frame, so the filter keeps 4.5%
-(scene 14) / 0.1% (scene 11) of observations and the track graph splits (19 / 260 components);
-`run_inference` then raises in pose init.
+| Scene 14 | Same ring | Other ring, same position | Across the flip |
+|---|---|---|---|
+| dvlt | 2.6 / 2.1 | 2.7 / 2.1 | 175 / 68 |
+| GLUEMAP, no masks | 0.2 / 0.8 | 0.2 / 2.8 | 176 / 73 |
+| BLASt3R, no masks | 6.0 / 6.1 | 74 / 35 | 169 / 67 |
+| `--use_masks --keep_far_kpts` | 2.6 / 2.5 | 25 / 16 | 173 / 69 |
+| `--use_masks --kpt_spacing 4` | 2.5 / 2.5 | **4.8 / 7.6** | 178 / 66 |
+
+Scene 11 with `--use_masks --keep_far_kpts`: 28 / 28, 83 / 48, 166 / 70 (unusable).
+
+- Unmasked, ~96% of observations sit on the backdrop. `--size 1024` is no better.
+- With masks, upstream's `remove_far_kpts` (keep a track only if its source image sees the point
+  largest) drops ~99% of specimen tracks and can disconnect the views: `--use_masks` alone fails on
+  both scenes with `Disconnected track graph`. `--kpt_spacing 4` connects scene 14 but not scene 11
+  (173 components); `--keep_far_kpts` connects both.
+- The camera check ([backend-gluemap.md](backend-gluemap.md)) **passes** for all three masked runs: it
+  does not detect a missed flip.
 
 ## Cost (scene 14: 276 images, 6240×4160, B200)
 
 | `--size` | Adapter wall | Peak GPU | Host RSS |
 |---|---|---|---|
 | 512 | 3.5–4 min | 31 GiB | 13–26 GB |
+| 512, `--use_masks --keep_far_kpts` (1.4M observations) | 4 min | 31 GiB | 14 GB |
 | 1024 | 15 min | 125 GiB | 17 GB |
 
 ## Licences
