@@ -15,7 +15,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, ClassVar
+from typing import ClassVar
 
 from augenblick.core.errors import SceneError
 from augenblick.core.registry import register_sfm
@@ -61,12 +61,15 @@ class Blast3rConfig:
         "help": "Images retrieved as match candidates per query"})
     kpt_spacing: int = field(default=8, metadata={
         "help": "Minimum spacing between keypoints, in network pixels"})
+    keep_far_kpts: bool = field(default=False, metadata={
+        "help": "Keep tracks whose source image is not the one seeing the point largest; "
+                "BLASt3R calls them imprecise, but dropping them can disconnect masked scenes"})
     max_reproj_error: float = field(default=2.0, metadata={
         "help": "Drop an observation reprojecting further than this, in network pixels "
                 "(about 12 original pixels each at --size 512 on a 6240-pixel image)"})
     use_masks: bool = field(default=False, metadata={
-        "help": "Discard images without a mask, and drop track observations outside the "
-                "masks before pose init and bundle adjustment"})
+        "help": "Discard images without a mask, and remove matches outside the masks before "
+                "keypoints are selected"})
     seed: int = field(default=0, metadata={
         "help": "Seed for the retrieval coreset; the BA kernels still use atomics, so runs "
                 "are not bit-reproducible"})
@@ -126,53 +129,22 @@ def frame_map(width: int, height: int, size: int) -> FrameMap:
                     off_x=float(-C[0, 2]) + 0.0, off_y=float(-C[1, 2]) + 0.0)  # + 0.0: no -0.0
 
 
-def _inside_mask(mask, xy, width: int, height: int):
-    """Whether each original-frame point (n, 2) lands on a kept pixel of a bool mask.
+def network_mask(path: Path, fmap: FrameMap):
+    """A mask file as a bool (net_height, net_width) array: pixels at least half object.
 
-    A mask at another resolution than the image is sampled at the scaled pixel.
+    The mask follows the image's resize and crop; its own resolution may differ from the image's.
     """
     import numpy as np
+    from PIL import Image
 
-    h, w = mask.shape
-    cols = np.floor(xy[:, 0] * (w / width)).astype(np.int64)
-    rows = np.floor(xy[:, 1] * (h / height)).astype(np.int64)
-    inside = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
-    inside[inside] = mask[rows[inside], cols[inside]]
-    return inside
-
-
-def mask_track_filter(masks: list, fmap: FrameMap) -> Callable:
-    """A run_inference track_filter setting observations outside each image's mask to NaN.
-
-    Args:
-        masks: One bool (h, w) array per view, in BLASt3R's view order.
-        fmap: The network-to-original map shared by every view.
-    """
-    def apply(tracks):
-        import numpy as np
-        import torch
-
-        xy = tracks.detach().to("cpu", torch.float64).numpy().copy()
-        n_views = xy.shape[1]
-        assert n_views == len(masks), f"{n_views} views but {len(masks)} masks"
-        seen = dropped = 0
-        per_view = []
-        for view, mask in enumerate(masks):
-            col = xy[:, view]
-            observed = np.flatnonzero(np.isfinite(col).all(1))
-            outside = observed[~_inside_mask(mask, fmap.to_original(col[observed]),
-                                             fmap.width, fmap.height)]
-            xy[outside, view] = np.nan
-            seen += len(observed)
-            dropped += len(outside)
-            per_view.append(len(outside) / max(len(observed), 1))
-        kept = int((np.isfinite(xy).all(-1).sum(1) >= 2).sum())
-        logger.info(f"[blast3r] mask filter: dropped {dropped} of {seen} observations "
-                    f"({dropped / max(seen, 1):.1%}); per image min/median/max "
-                    f"{min(per_view):.1%}/{float(np.median(per_view)):.1%}/{max(per_view):.1%}; "
-                    f"{kept} of {len(xy)} tracks keep >= 2 views")
-        return torch.from_numpy(xy).to(tracks.device, tracks.dtype)
-    return apply
+    resized = (round(fmap.width * fmap.sx), round(fmap.height * fmap.sy))
+    x0, y0 = int(fmap.off_x), int(fmap.off_y)
+    with Image.open(path) as mask:
+        # Binarise first, so a soft mask keeps the same 127 threshold as the other methods.
+        binary = mask.convert("L").point(lambda v: 255 if v > 127 else 0)
+    net = binary.resize(resized, Image.Resampling.BOX).crop(
+        (x0, y0, x0 + fmap.net_width, y0 + fmap.net_height))
+    return np.asarray(net) > 127
 
 
 def reprojection_inliers(K, cam_from_world, tracks, points, max_error: float):
@@ -342,6 +314,8 @@ class Blast3rSfM(SfMMethod):
                 "--num_retrieved_images", str(c.num_retrieved_images), "--seed", str(c.seed)]
         if c.mono_cam:
             argv.append("--mono_cam")
+        if c.keep_far_kpts:
+            argv.append("--keep_far_kpts")
         options = vars(base_parser("blast3r").parse_args(argv))
         for key in DRIVER_KEYS:
             options.pop(key)
@@ -485,13 +459,13 @@ class Blast3rSfM(SfMMethod):
                     f"{net_w}x{net_h} (sx {fmap.sx:.6f}, sy {fmap.sy:.6f}, offset "
                     f"{fmap.off_x:g},{fmap.off_y:g})")
 
-        track_filter = None
+        net_masks = None
         if c.use_masks:
-            arrays = []
-            for name in names:
-                with Image.open(masks[Path(name).stem]) as mask:
-                    arrays.append(np.asarray(mask.convert("L")) > 127)
-            track_filter = mask_track_filter(arrays, fmap)
+            net_masks = [torch.from_numpy(network_mask(masks[Path(name).stem], fmap))
+                         for name in names]
+            cover = [float(m.float().mean()) for m in net_masks]
+            logger.info(f"[blast3r] masks cover min/median/max {min(cover):.1%}/"
+                        f"{float(np.median(cover)):.1%}/{max(cover):.1%} of the network frame")
 
         depther = load_depth_model(str(weights["depth"]), device="cuda", dtype=torch.float32)
         matcher = load_match_model(str(weights["matcher"]), device="cuda", dtype=torch.float32)()
@@ -505,7 +479,7 @@ class Blast3rSfM(SfMMethod):
         with blast3r_timer.time("total"):
             out_views, tracks, points = run_inference(
                 views, depther, matcher, device="cuda", return_sparse=True,
-                track_filter=track_filter, **options)
+                masks=net_masks, **options)
         summary = blast3r_timer.summary()
         logger.info(f"[blast3r] timing: {summary}")
         logger.info(f"[blast3r] {len(tracks)} tracks; peak GPU memory "

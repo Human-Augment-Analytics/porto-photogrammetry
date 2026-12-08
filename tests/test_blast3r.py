@@ -218,9 +218,9 @@ def test_inference_options_are_upstreams_published_defaults():
 @needs_blast3r
 def test_config_fields_reach_inference_options():
     options = Blast3rSfM(Blast3rConfig(mono_cam=False, kpt_spacing=4, retrieval_mode="topsim",
-                                       num_retrieved_images=10)).inference_options()
+                                       num_retrieved_images=10, keep_far_kpts=True)).inference_options()
     assert (options["mono_cam"], options["kpt_spacing"], options["retrieval_mode"],
-            options["num_retrieved_images"]) == (False, 4, "topsim", 10)
+            options["num_retrieved_images"], options["remove_far_kpts"]) == (False, 4, "topsim", 10, False)
 
 
 # --- frame map ------------------------------------------------------------------------
@@ -376,21 +376,97 @@ def test_masked_subset_is_removed_when_the_run_raises(tmp_path, installed, weigh
     assert not seen[0].dir.exists()
 
 
-def test_mask_track_filter_drops_observations_outside_the_mask():
+def test_network_mask_follows_the_resize_and_crop(tmp_path):
+    from PIL import Image
+
+    fmap = FrameMap(320, 260, 64, 48, sx=0.2, sy=0.2, off_x=0.0, off_y=2.0)
+    for scale in (1, 2):  # a half-resolution mask must land in the same place
+        mask = np.zeros((260 // scale, 320 // scale), dtype=np.uint8)
+        mask[60 // scale:160 // scale, 100 // scale:200 // scale] = 128   # just above 127
+        Image.fromarray(mask).save(tmp_path / "m.png")
+        net = b3.network_mask(tmp_path / "m.png", fmap)
+        rows, cols = np.mgrid[:48, :64]
+        xy = fmap.to_original(np.stack([cols + 0.5, rows + 0.5], -1))
+        expected = ((xy >= [100, 60]) & (xy < [200, 160])).all(-1)
+        assert net.shape == (48, 64) and net.dtype == bool
+        np.testing.assert_array_equal(net, expected)
+
+
+def stored_flows(shape, flows):
+    """Upstream's StoredFlows on the CPU; flows[src, tgt] = (xy (H, W, 2), score (H, W))."""
+    from blast3r.inference.tracks import StoredFlows
+
+    n = 1 + max(max(pair) for pair in flows)
+    stored = StoredFlows(n, "cpu", imshapes=[shape] * n)
+    for (src, tgt), (flow, score) in flows.items():
+        stored[src, tgt] = [flow], [score]
+    return stored
+
+
+@needs_blast3r
+def test_apply_masks_removes_matches_off_either_mask():
     torch = pytest.importorskip("torch")
-    fmap = SMALL_MAP
-    mask = np.zeros((ORIG_H // 2, ORIG_W // 2), dtype=bool)   # half resolution: scaled lookup
-    mask[:, : ORIG_W // 4] = True                             # keep the left half
-    tracks = torch.tensor([
-        [[10.0, 20.0], [40.0, 20.0], [12.0, 30.0]],   # view 1 lands in the right half
-        [[50.0, 10.0], [55.0, 10.0], [float("nan")] * 2],
-        [[5.0, 5.0], [6.0, 6.0], [7.0, 7.0]],
-    ])
-    out = b3.mask_track_filter([mask, mask, mask], fmap)(tracks)
-    assert out.shape == tracks.shape and out.dtype == tracks.dtype
-    assert torch.isnan(out[0, 1]).all() and torch.equal(out[0, 0], tracks[0, 0])
-    assert torch.isnan(out[1]).all()
-    assert torch.equal(out[2], tracks[2])
+    from blast3r.utils.geometry import xy_grid
+
+    H, W = 32, 48
+    grid = xy_grid(W, H, device="cpu") + 0.5
+    shifted = grid + torch.tensor([10.0, 0.0])              # leaves the frame for x >= 38
+    stored = stored_flows((H, W), {(0, 1): (shifted, torch.ones(H, W))})
+    masks = [torch.zeros(H, W, dtype=torch.bool) for _ in range(2)]
+    masks[0][8:24, 10:46] = True
+    masks[1][:, 24:] = True                                 # source x >= 14 lands on it
+    before, after = stored.apply_masks(masks)
+    expected = torch.zeros(H, W, dtype=torch.bool)
+    expected[9:23, 14:38] = True                            # source mask eroded by 1 px
+    assert torch.equal(stored.abs_flow[0][1][1] > 0, expected)
+    assert (before, after) == (H * W, int(expected.sum()))
+    eroded = torch.zeros(H, W, dtype=torch.bool)
+    eroded[9:23, 11:45] = True
+    assert torch.equal(stored.posterior_proba(0) > 0, eroded)  # background cannot be a keypoint
+    with pytest.raises(AssertionError, match="1 masks for 2 images"):
+        stored.apply_masks(masks[:1])
+
+
+@needs_blast3r
+def test_masked_tracks_survive_a_zoomed_background_match(monkeypatch):
+    """remove_far_kpts drops a specimen track if a false background match looks closer."""
+    torch = pytest.importorskip("torch")
+    from blast3r.inference import tracks as upstream
+    from blast3r.utils.geometry import xy_grid
+
+    H, W = 32, 48
+    grid = xy_grid(W, H, device="cpu") + 0.5
+    peak = torch.exp(-((grid - torch.tensor([12.5, 16.5])) ** 2).sum(-1) / 8)
+    zoomed = (grid - 12.5) * 1.5 + torch.tensor([36.0, 10.0])
+    masks = [torch.zeros(H, W, dtype=torch.bool) for _ in range(3)]
+    for mask in masks:
+        mask[8:25, 4:21] = True
+
+    def tracks(**kwargs):
+        stored = stored_flows((H, W), {(0, 1): (grid, peak), (0, 2): (zoomed, peak)})
+        monkeypatch.setattr(upstream, "get_absolute_flow", lambda *a, **k: stored)
+        return upstream.compute_tracks(None, None, kpt_spacing=8, **kwargs)
+
+    def at_peak(found):
+        return found[(found[:, 0] == torch.tensor([12.5, 16.5])).all(-1)]
+
+    assert len(at_peak(tracks())) == 0
+    kept = at_peak(tracks(masks=masks))
+    assert len(kept) == 1
+    assert torch.equal(torch.isfinite(kept[0]).all(-1), torch.tensor([True, True, False]))
+
+
+@needs_blast3r
+def test_empty_mask_gives_no_tracks(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from blast3r.inference import tracks as upstream
+    from blast3r.utils.geometry import xy_grid
+
+    grid = xy_grid(48, 32, device="cpu") + 0.5
+    stored = stored_flows((32, 48), {(0, 1): (grid, torch.ones(32, 48))})
+    monkeypatch.setattr(upstream, "get_absolute_flow", lambda *a, **k: stored)
+    empty = [torch.zeros(32, 48, dtype=torch.bool)] * 2
+    assert upstream.compute_tracks(None, None, kpt_spacing=8, masks=empty).shape == (0, 2, 2)
 
 
 # --- CLI ------------------------------------------------------------------------------

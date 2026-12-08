@@ -32,14 +32,14 @@ def run_inference(views, depther, matcher,
                   denoise_depth=False,
                   on_init=None,
                   return_sparse=False,
-                  track_filter=None,
+                  masks=None,
                   **BA_args):
     """LOCAL PATCH (augenblick): two opt-in hooks for the `sfm blast3r` adapter.
 
     return_sparse: also return the tracks, (n_tracks, n_views, 2) in the network frame with
         NaN where unobserved, and their bundle-adjusted 3D points (n_tracks, 3), as numpy.
-    track_filter: a callable taking and returning that tracks tensor, applied before pose
-        init; it may set observations to NaN. Tracks left with fewer than 2 views are dropped.
+    masks: one bool (H, W) tensor per image, in the network frame; matches off the masks are
+        removed before keypoints are selected (StoredFlows.apply_masks).
     """
     assert isinstance(views, dict)
     assert 'img' in views and 'true_shape' in views
@@ -61,10 +61,8 @@ def run_inference(views, depther, matcher,
                                 remove_far_kpts=remove_far_kpts,
                                 num_retrieved_images=num_retrieved_images,
                                 retrieval_mode=retrieval_mode,
-                                optim_memory=optim_memory)
-        if track_filter is not None:  # LOCAL PATCH (augenblick)
-            tracks = track_filter(tracks)
-            tracks = tracks[torch.isfinite(tracks).all(-1).sum(1) >= 2]
+                                optim_memory=optim_memory,
+                                masks=masks)  # LOCAL PATCH (augenblick)
         print(f'>> Gathered {len(tracks)} tracks from {n_imgs} images')
 
     views = [init_view(get_at(views, i), conf[i], ptmap[i], multidepth[i], depth_mode,

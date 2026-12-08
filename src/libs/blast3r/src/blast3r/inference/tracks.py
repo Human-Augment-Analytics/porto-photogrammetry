@@ -633,6 +633,34 @@ class StoredFlows:
                     res.append(flow_score[1] > 0)
         return res # flows can have different shapes
 
+    def apply_masks(self, masks):
+        """LOCAL PATCH (augenblick): turn every match off the masks into "no match" (score 0).
+
+        masks: one bool (H, W) tensor per image, in the network frame. A match survives if its
+        source pixel is on the source mask, eroded by 1 px, and it lands on the target mask.
+        The erosion keeps the peaks that zeroing creates at the mask edge off the silhouette.
+        Returns the number of matches between different images (before, after).
+        """
+        assert len(masks) == self.n_imgs, f'{len(masks)} masks for {self.n_imgs} images'
+        masks = [m.to(self.device) for m in masks]
+        assert [tuple(m.shape) for m in masks] == self.imshapes
+        before = after = 0
+        for src, row in enumerate(self.abs_flow):
+            off_src = F.max_pool2d((~masks[src])[None,None].float(), 3, stride=1, padding=1)[0,0] > 0
+            for tgt, flow_and_score in enumerate(row):
+                if flow_and_score is None: continue
+                flow, score = flow_and_score
+                H, W = masks[tgt].shape
+                x, y = (flow >> 4).long().unbind(-1) # flow is stored as int16/16
+                on_tgt = (x >= 0) & (x < W) & (y >= 0) & (y < H)
+                on_tgt &= masks[tgt][y.clip(0, H-1), x.clip(0, W-1)]
+                masked = score * (on_tgt & ~off_src)
+                if src != tgt:
+                    before += (score > 0).sum()
+                    after += (masked > 0).sum()
+                row[tgt] = (flow, masked)
+        return int(before), int(after)
+
     def posterior_proba(self, src_frame):
         accu = None
         for tgt, flow_and_score in enumerate(self.abs_flow[src_frame]):
@@ -749,9 +777,12 @@ def find_keypoints(views, abs_flow, spacing=16, start_frame=0):
     return todevice(keypoints, abs_flow.device)
 
 
-def compute_tracks(model, views, kpt_spacing=16, remove_far_kpts=True, optim_memory=False, force_dtype=torch.float32, **retrieval_kw):
+def compute_tracks(model, views, kpt_spacing=16, remove_far_kpts=True, optim_memory=False, force_dtype=torch.float32, masks=None, **retrieval_kw):
     # inference with the model
     abs_flow = get_absolute_flow(model, views, optim_memory=optim_memory, **retrieval_kw)
+    if masks is not None:  # LOCAL PATCH (augenblick)
+        before, after = abs_flow.apply_masks(masks)
+        print(f'>> Masks keep {after} of {before} matches ({after / max(before, 1):.2%})')
     keypoints = find_keypoints(views, abs_flow, kpt_spacing)
 
     # select tracks
