@@ -281,6 +281,10 @@ tests/              Unit tests
 .claude/            Detailed codebase documentation (CLAUDE.md, MEMORY/)
 ```
 
+## License
+
+The Augenblick code is under [CC BY-NC 4.0](LICENSE.txt). Third-party code in `src/libs/` and downloaded model weights keep their own licences. Several of them permit only non-commercial research or evaluation. Read the licence of each method before you use or redistribute it.
+
 ## Citations
 
 ```bibtex
