@@ -151,7 +151,7 @@ env only; elsewhere `validate()` exits 2 with `GLUEMAP_UNAVAILABLE` before any G
 
 ```bash
 augenblick sfm blast3r --scene <dir> --output <dir> \
-    [--use_masks] [--size 512] [--kpt_spacing 8] [--keep_far_kpts] [--max_reproj_error 2.0] \
+    [--use_masks] [--mask_fill 1.0] [--keep_far_kpts] [--size 512] [--kpt_spacing 8] [--max_reproj_error 2.0] \
     [--retrieval_mode coreset_fps_30] [--num_retrieved_images 40] [--no-mono_cam] [--seed 0] [--save_scene]
 ```
 
@@ -162,11 +162,11 @@ keeps upstream's `blast3r/scene.pth` (network frame).
 
 - `images/` flat, `.jpg .jpeg .png`, one size, EXIF orientation 1; `--size` a multiple of 16.
 - `--max_reproj_error` is in **network** px (2.0 ≈ 24 original px at `--size 512`).
-- `--use_masks` drops images without a mask (logged) and matches off the masks before keypoints are
-  selected. Alone it fails on scenes 11 and 14 (`Disconnected track graph`); add `--kpt_spacing 4`
-  (best poses, scene 14) or `--keep_far_kpts` (connects both, less accurate).
-- **Poses are wrong where the specimen was turned over mid-scan** (scenes 11 and 14), as for dvlt and
-  GLUEMAP; `colmap` recovers the flip. The camera check does not detect this. Details, frame map, cost, patches:
+- `--use_masks` drops images without a mask (logged), blanks the background for retrieval and matching
+  (`--mask_fill`: 1 white, -1 black, -1.1 BLASt3R's own value), and removes matches off the masks.
+- **Use `--use_masks --keep_far_kpts` where the specimen was turned over mid-scan.** It recovers the
+  flip on scene 14 (focal still ~30% low) but fails on scene 11, where only `colmap` does. The camera
+  check does not detect a missed flip. Details, frame map, cost, patches:
   [backend-blast3r.md](backend-blast3r.md).
 
 ## Turntable refinement (`augenblick sfm turntable`, added `44d02b7`, BA in `0b5b069`)

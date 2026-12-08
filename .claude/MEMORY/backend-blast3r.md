@@ -49,8 +49,10 @@ Local patches, each marked `LOCAL PATCH (augenblick)` ; re-apply after any re-ve
 | Where | Change |
 |---|---|
 | `pyproject.toml` | `requires-python >=3.10`; `dependencies = []`; no `readme` (README trimmed) |
-| `inference/pipeline.py::run_inference` | `masks=None`: network-frame bool masks, passed to `compute_tracks`. `return_sparse=False`: also return `(tracks, new_pts3d)`, which upstream discards. Both off = upstream behaviour |
+| `inference/pipeline.py::run_inference` | `masks=None`, `mask_fill`: network-frame bool masks and the blank value, passed to `compute_tracks`. `return_sparse=False`: also return `(tracks, new_pts3d)`, which upstream discards. Both off = upstream behaviour |
 | `inference/tracks.py` | `StoredFlows.apply_masks`, called by `compute_tracks` before `find_keypoints`: a match whose source pixel (mask eroded 1 px) or landing point is off the masks gets score 0, upstream's "no match" |
+| `inference/tracks.py` | `blank_background`, before matching: retrieval and the matcher see `mask_fill` off the masks (depth sees the full image). Upstream's `manage_foreground` cannot do this: its `apply_mask` assigns into a temporary copy |
+| `inference/tracks.py` | With masks only, `remove_far_kpts` measures scale over ±2 px from real matches (unknown = 1) and needs a view 10% closer to drop a track. Flows are whole pixels, so upstream's ±1 px strict maximum also rejects true best views; with it ~99% of specimen tracks went and the views disconnected |
 
 ## Weights
 
@@ -72,9 +74,9 @@ retrieval), `naver/blast3r-depth` @ `a28c2f6` (1.3 GB). Never committed.
   **network** px (2.0 ≈ 24 original px at 512), one PINHOLE camera (`mono_cam`), points from BA's
   `new_pts3d`. ~4 s for 1.4M observations.
 - **`--use_masks`**: images with no mask (`masks_by_stem`) are left out of a node-local `$TMPDIR`
-  symlink dir and logged; each mask is resized and cropped like its image, then applied to the
-  flows before keypoints are selected, so `remove_far_kpts` and the ≥ 2 view rule see only
-  specimen matches. It usually also needs `--kpt_spacing 4` or `--keep_far_kpts` (below).
+  symlink dir and logged; each mask is resized and cropped like its image. The background is blanked
+  (`--mask_fill`, default white) for retrieval and matching, then matches off the masks are removed
+  before keypoints are selected. Add `--keep_far_kpts` (below).
 - BA defaults come from upstream's `base_parser` (`max_iters=100`, `weight_z=[1e-4]`, `pnorm=1`,
   `huber_delta=0.5`, ...), pinned by `test_blast3r.py`; `bundle_adjustment`'s own signature
   defaults differ (`weight_z=0.1`) and are never used.
@@ -83,31 +85,32 @@ retrieval), `naver/blast3r-depth` @ `a28c2f6` (1.3 GB). Never committed.
   runs on a 30-image subset differ by up to 3% focal and 22° rotation. On 276 images two runs
   differ by 3.3° / 1.7° (pairwise rotation / translation direction, median).
 
-## Turntable scenes: usable only within one specimen position (2026-12)
+## Turntable scenes: scene 14 works with masks, scene 11 fails (2026-12)
 
 Scenes 11 and 14 are two 360° turns at 8° per image, with the **specimen turned over between them**
 (visible in the photos; after about image 46 of each ring). `colmap` recovers the flip (2717 / 1803
-points seen on both sides, ~1 px error) and is the reference. **dvlt, GLUEMAP and BLASt3R all miss
-it**, so never score against dvlt here. Median pairwise rotation / translation-direction error vs
-`colmap`, degrees:
+points seen on both sides, ~1 px error) and is the reference; dvlt and GLUEMAP miss it, so never
+score against them here. Median pairwise rotation / translation-direction error vs `colmap`, degrees:
 
 | Scene 14 | Same ring | Other ring, same position | Across the flip |
 |---|---|---|---|
 | dvlt | 2.6 / 2.1 | 2.7 / 2.1 | 175 / 68 |
 | GLUEMAP, no masks | 0.2 / 0.8 | 0.2 / 2.8 | 176 / 73 |
 | BLASt3R, no masks | 6.0 / 6.1 | 74 / 35 | 169 / 67 |
-| `--use_masks --keep_far_kpts` | 2.6 / 2.5 | 25 / 16 | 173 / 69 |
-| `--use_masks --kpt_spacing 4` | 2.5 / 2.5 | **4.8 / 7.6** | 178 / 66 |
+| `--use_masks --keep_far_kpts` (white, 1 run) | 2.5 / 2.5 | 2.8 / 4.3 | **4.0 / 3.3** |
+| same, `--mask_fill -1.1` (4 seeds) | 3.3–3.5 / 2.8–2.9 | 3.6–3.8 / 4.5–4.7 | 11.6–14.2 / 6.2–7.5 |
+| `--use_masks --mask_fill -1.1` (1 run) | 3.0 / 2.8 | 3.2 / 4.9 | 165 / 66 |
 
-Scene 11 with `--use_masks --keep_far_kpts`: 28 / 28, 83 / 48, 166 / 70 (unusable).
-
-- Unmasked, ~96% of observations sit on the backdrop. `--size 1024` is no better.
-- With masks, upstream's `remove_far_kpts` (keep a track only if its source image sees the point
-  largest) drops ~99% of specimen tracks and can disconnect the views: `--use_masks` alone fails on
-  both scenes with `Disconnected track graph`. `--kpt_spacing 4` connects scene 14 but not scene 11
-  (173 components); `--keep_far_kpts` connects both.
-- The camera check ([backend-gluemap.md](backend-gluemap.md)) **passes** for all three masked runs: it
-  does not detect a missed flip.
+- **Scene 11 is unusable** with either fill: 77–87° within a ring, and focals as far off as
+  `fx` 49k / `fy` 74k. Untested suspects: false matches between the skull's two sides (nothing checks
+  match geometry), and one shared camera for three bodies whose `colmap` focals differ by 12%
+  (1.6% on scene 14).
+- **The focal stays low on scene 14:** 17.7k px (white) or ~15.3k (-1.1) against `colmap`'s 25.3–25.7k.
+- White beat -1.1 on one scene only. The specimens are mid-grey (median ~100 of 255) on a lighter
+  backdrop, so a mid-grey fill would hide the outline.
+- Unmasked, ~96% of observations sit on the backdrop, and `--size 1024` is no better. GW can crash on
+  such a model (`'NoneType' object has no attribute 'pix_to_face'`); it ran on the masked one.
+- The camera check ([backend-gluemap.md](backend-gluemap.md)) does not detect a missed flip.
 
 ## Cost (scene 14: 276 images, 6240×4160, B200)
 

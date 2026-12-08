@@ -36,7 +36,7 @@ Implementation spec. Once landed, the code wins and the durable description move
 | 6 Adapter `sfm/blast3r.py` | Done, with deviations below |
 | 7 `tests/test_blast3r.py` | Done |
 | 8 sbatch + Snakemake arm | sbatch done; Snakemake arm not applied to the live run trees |
-| Verification | Done 2026-12-08; check 4 fails (specimen flip), check 7 runs with extra flags, see below |
+| Verification | Done 2026-12-08; checks 4 and 7 pass on scene 14 with masks, fail on scene 11, see below |
 
 ### Deviations and results (2026-12-08)
 
@@ -51,6 +51,10 @@ Implementation spec. Once landed, the code wins and the durable description move
 - **Check 7:** `track_filter` (2e, step 6) was replaced by `StoredFlows.apply_masks`, on the flows before
   keypoint selection. `--use_masks` alone still disconnects the track graph, because upstream's
   `remove_far_kpts` drops ~99 % of specimen tracks; `--keep_far_kpts` was added to the adapter.
+- **Checks 4 and 7, follow-up:** the matcher input is now blanked off the masks (`--mask_fill`, white)
+  and the masked scale test is tolerant. `--use_masks` runs alone on both scenes (tried with fill -1.1); with
+  `--keep_far_kpts` scene 14 recovers the flip, scene 11 still fails. Open decision 3's white fill is
+  therefore the default. See [backend-blast3r.md](../MEMORY/backend-blast3r.md).
 - **Licence of roma:** BSD-3-Clause (`pip show`).
 - **asmk pin:** in `requirements.txt` without a comment header, as GLUEMAP's block was in `965c836`.
 - **pytest:** not in the env; side-installed under `$VERIFY/_install/pytest-target`.

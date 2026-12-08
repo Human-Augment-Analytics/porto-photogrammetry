@@ -34,7 +34,7 @@ or git history already records stay out. A fact about *the repo* goes in `MEMORY
 | [backend-vggt.md](MEMORY/backend-vggt.md) | VGGT architecture, utils, COLMAP conversion, coordinate conventions |
 | [backend-dvlt.md](MEMORY/backend-dvlt.md) | DVLT install, trimmed vendoring + local patches, weights licence |
 | [backend-gluemap.md](MEMORY/backend-gluemap.md) | GLUEMAP stages, B200-only build (stage 8c), vendoring + local patches, weights, turntable drift, cost |
-| [backend-blast3r.md](MEMORY/backend-blast3r.md) | BLASt3R stages, non-editable B200-only build (stage 8d), frame map, patches, weights, turntable failure, cost |
+| [backend-blast3r.md](MEMORY/backend-blast3r.md) | BLASt3R stages, non-editable B200-only build (stage 8d), frame map, patches, weights, turntable results, cost |
 | [backend-sugar.md](MEMORY/backend-sugar.md) | SuGaR four-stage pipeline, extraction, components |
 | [backend-2dgs.md](MEMORY/backend-2dgs.md) | 2DGS surfels, losses, TSDF/marching-cubes extraction |
 | [backend-pgsr.md](MEMORY/backend-pgsr.md) | PGSR planar Gaussians, multi-view losses, TSDF meshing |
@@ -131,7 +131,8 @@ stale `build/` dirs): [environment-and-gpu.md](MEMORY/environment-and-gpu.md).
   (backend-gluemap.md).
 - `src/libs/blast3r` is installed **non-editable** (its CUDA `.so`s would otherwise land in the
   shared tree): after editing it, rerun stage 8d or `pip install --no-deps --no-build-isolation
-  src/libs/blast3r`. B200 env only; it misses a specimen turned over mid-scan (backend-blast3r.md).
+  src/libs/blast3r`. B200 env only. Where a specimen was turned over mid-scan, pass
+  `--use_masks --keep_far_kpts` and still check the poses (backend-blast3r.md).
 - `augenblick mask sam3` is GPU-only and needs a checkpoint from the **gated** HF repo
   `facebook/sam3`; it takes a text `--prompt` (default `skeleton`).
 - Only `src/libs/light_glue`, `src/libs/pytorch3d`, and `src/libs/gaussian_wrapping/submodules/Depth-Anything-V2`
