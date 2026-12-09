@@ -32,7 +32,12 @@ def post_process_mesh(mesh, cluster_to_keep=1000):
     triangle_clusters = np.asarray(triangle_clusters)
     cluster_n_triangles = np.asarray(cluster_n_triangles)
     cluster_area = np.asarray(cluster_area)
-    n_cluster = np.sort(cluster_n_triangles.copy())[-cluster_to_keep]
+    if cluster_to_keep < 1:
+        raise ValueError("cluster_to_keep must be positive")
+    if cluster_n_triangles.size == 0:
+        raise ValueError("Cannot post-process a mesh with no triangle clusters")
+    keep = min(cluster_to_keep, cluster_n_triangles.size)
+    n_cluster = np.sort(cluster_n_triangles.copy())[-keep]
     n_cluster = max(n_cluster, 50) # filter meshes smaller than 50
     triangles_to_remove = cluster_n_triangles[triangle_clusters] < n_cluster
     mesh_0.remove_triangles_by_mask(triangles_to_remove)

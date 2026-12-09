@@ -45,7 +45,7 @@ Both dirs carry the same set unless a row says otherwise.
 | File | Role |
 |------|------|
 | `scene_common.sh` | Roots, scene discovery, banner, timing CSV. Sourced by the two setup files below, never by a job directly |
-| `common.sh` | GPU switch, module loads, `HF_HOME`/`TORCH_HOME` exports, conda activate; then sources `scene_common.sh` |
+| `common.sh` | GPU switch, module loads, `HF_HOME`/`TORCH_HOME` exports, conda activate; then sources `scene_common.sh`. On HPG an exported `CONDA_ENV=<prefix>` overrides the per-GPU env (used to run jobs against a cloned test env); the banner's `conda env :` line shows which ran |
 | `meshroom_common.sh` | AliceVision env + sm gate (`MESHROOM_MAX_SM`); then sources `scene_common.sh` |
 | `template.sbatch` | Copy-and-edit starting point |
 | `mask.sbatch` | `MASK_METHOD=rembg\|threshold\|sam3`; consumes `<scene>/images`, emits a scene. `sam3` preflights CUDA |
@@ -57,7 +57,7 @@ Both dirs carry the same set unless a row says otherwise.
 | `blast3r_sfm.sbatch` | BLASt3R -> COLMAP; **HPG only**, defaults to `GPU=b200` (the only env carrying it); weights from `HF_HOME`; takes `SFM_TAG=` |
 | `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
 | `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
-| `recon.sbatch` | `BACKEND=2dgs\|sugar\|pgsr\|gw\|geosvr`, `SFM=<name>` picks the input SfM |
+| `recon.sbatch` | `BACKEND=2dgs\|sugar\|pgsr\|gw\|geosvr\|milo\|neus2`, `SFM=<name>` picks the input SfM |
 | `meshroom_benchmark.sbatch` | Meshroom baseline |
 | `setup_env.sbatch` | Builds `augenblick_<card>` on a node of that GPU; refuses an arch mismatch |
 | `prepare_neurips.sbatch` | Flattens raw NeurIPS objects into `<scene>/{images,masks}` (HPG only) |
@@ -143,7 +143,7 @@ partition or gres; pass those too.
 | Cluster | GPU | Env | CUDA module | Arch |
 |---|-----|-----|-------------|------|
 | HPG | `rtx6000` (default) | `augenblick_rtx_pro_6000` | `cuda/13.0.2` | 12.0 |
-| HPG | `b200` | `augenblick_b200` | `cuda/12.8` | 10.0 |
+| HPG | `b200` | `augenblick_b200` | `cuda/13.0.2` | 10.0 |
 | PACE | `a100` (default) | `augenblick_a100` | `cuda/12.9.1` | 8.0 |
 | PACE | `l40s` | `augenblick_l40s` | `cuda/12.9.1` | 8.9 |
 | PACE | `a40` | `augenblick_a40` | `cuda/12.9.1` | 8.6 |
@@ -152,8 +152,8 @@ partition or gres; pass those too.
 
 Arch strings mirror `GPU_ARCH` in the matching `scripts/setup_<gpu>.sh`; `common.sh` exits 2 with a build hint if the env is absent.
 PACE `h200` builds with `setup_h100.sh` (same sm_9.0), and `rtx_pro_6000` needs
-`--partition=ice-bw-gpu` as well as its gres. The HPG CUDA modules are the ones each env was
-*built* with, which no longer match the wrappers' `cuda/12.9.1` — see environment-and-gpu.md. Note: `scripts/auto_setup.sh` maps compute cap 8.9 to `setup_l40s.sh`, which serves every Ada
+`--partition=ice-bw-gpu` as well as its gres. Both HPG envs are cu130 on `cuda/13.0.2`, the modules
+they were *built* with; the RTX Pro 6000 env no longer matches its wrapper's `cuda/12.9.1` — see environment-and-gpu.md. Note: `scripts/auto_setup.sh` maps compute cap 8.9 to `setup_l40s.sh`, which serves every Ada
 sm_8.9 card (L40S, L40, RTX 6000 Ada) — the RTX 6000 Ada is a *different* card from the Blackwell RTX Pro 6000 on `hpg-rtx6000`.
 
 ## Deliberate choices

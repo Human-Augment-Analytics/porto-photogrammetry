@@ -29,7 +29,8 @@ Landed: `augenblick-package-architecture.md` (the `src/augenblick` package and C
 (the `sam3` mask method and its vendoring), `geosvr-reconstruction-backend.md` (the `geosvr`
 backend and its local patches), `gluemap-sfm-method.md` (`sfm gluemap`, its vendoring, patches
 and the turntable verification), `blast3r-sfm-method.md` (`sfm blast3r`, its vendoring, patches
-and verification).
+and verification), `neus2-reconstruction-backend.md` (the `neus2` backend, its local patches and
+the cloned-env verification).
 
 ## Code comment and docstring style
 
