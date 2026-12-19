@@ -34,7 +34,7 @@ Implementation spec. Once landed, the code wins and the durable description move
 | 6 `tests/test_loopmap.py` | Done (`b587737`) |
 | 7 sbatch + Snakemake arm | sbatch done; no arm added, because neither candidate gives a usable mesh on scene 14 |
 | Verification | Done on scenes 11 and 14; results in [backend-loopmap.md](../MEMORY/backend-loopmap.md). Check 3's 0.01 px limit was exceeded on some runs (max 0.013 px), attributed to float32 output. Check 4: flip recovered on scene 14 only, with `--mask_input` |
-| 8 Production envs | RTX done, matches B200 to 0.03°; B200 waits for a gap in the live benchmark |
+| 8 Production envs | Done; scene 14 matches the verification run to 0.00° (B200) and 0.03° (RTX), median |
 
 **Checked while planning, on CPU only** (before the steps above ran)**:**
 
