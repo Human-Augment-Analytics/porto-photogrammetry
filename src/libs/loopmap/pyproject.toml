@@ -6,21 +6,12 @@ build-backend = "setuptools.build_meta"
 name = "loopmap"
 dynamic = ["version"]
 description = "LoopMap: looped VGGT-Omega refinement for multi-view 3D reconstruction"
-readme = "README.md"
 license = "LicenseRef-FAIR-Noncommercial-Research"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-# PyTorch is not pinned: install the build that matches your CUDA.
-dependencies = [
-    "torch>=2.4",
-    "numpy",
-    "einops",
-    "pillow",
-    "safetensors",
-    "opencv-python-headless",
-    "scipy",
-    "huggingface_hub",
-]
+# LOCAL PATCH (augenblick): deps come from the repo's requirements.txt and the env's torch;
+# readme, scripts, extras and package data are dropped with the files they name.
+dependencies = []
 
 [project.urls]
 Homepage = "https://facebookresearch.github.io/loopmap/"
@@ -28,24 +19,8 @@ Paper = "https://arxiv.org/abs/2612.10865"
 Repository = "https://github.com/facebookresearch/loopmap"
 Weights = "https://huggingface.co/facebook/loopmap"
 
-[project.scripts]
-loopmap-demo = "loopmap.cli.demo:main"
-loopmap-infer = "loopmap.cli.infer:main"
-loopmap-export-colmap = "loopmap.cli.export_colmap:main"
-loopmap-benchmark-memory = "loopmap.cli.benchmark_memory:main"
-
-[project.optional-dependencies]
-# Gradio demo (demo/demo_gradio.py).
-demo = ["gradio>=6", "trimesh", "onnxruntime"]
-dev = ["pytest", "pre-commit", "ruff==0.16.10", "trimesh"]
-colmap-test = ["pycolmap>=3.12"]
-mlx = ["mlx>=0.20"]
-
 [tool.setuptools.dynamic]
 version = { attr = "loopmap._version.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["loopmap*"]
-
-[tool.setuptools.package-data]
-"loopmap.utils" = ["viewer.html", "demo.css"]

@@ -25,7 +25,7 @@ from .models.memory_efficient_inference import (
     MemoryOptions,
 )
 from .models.sequence_parallel_inference import SequenceParallelInference
-from .sequence_parallel import ParallelLoopMapper
+# LOCAL PATCH (augenblick): ParallelLoopMapper dropped; sequence_parallel.py is not vendored.
 
 __all__ = [
     "AccelerateOptions",
@@ -39,7 +39,6 @@ __all__ = [
     "LoopState",
     "MemoryEfficientInference",
     "MemoryOptions",
-    "ParallelLoopMapper",
     "Reconstruction",
     "SequenceParallelInference",
     "load_image_sequence",
