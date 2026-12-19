@@ -11,8 +11,8 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=8
 #SBATCH --gpus=1
-#SBATCH --mem=64gb
-#SBATCH --time=2:00:00
+#SBATCH --mem=32gb
+#SBATCH --time=1:00:00
 #SBATCH --array=0-75%8
 #SBATCH --output=hpg_slurm/logs/%x-%A_%a.out
 #SBATCH --error=hpg_slurm/logs/%x-%A_%a.err
