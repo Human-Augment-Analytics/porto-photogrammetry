@@ -49,7 +49,7 @@ either with `setup_env.sbatch` (`RECREATE=1`) moves it to the wrapper's toolchai
 
 Wrappers export only `GPU_LABEL / GPU_ARCH / CUDA_MODULE / TORCH_SPEC / TORCH_INDEX_URL /
 NUMPY_GENERATION`, then `exec` into `scripts/setup_common.sh`, which does the work (9 stages +
-import verification): torch → `requirements.txt` → VGGT + LightGlue → SAM 3 + DVLT → pytorch3d
+import verification): torch → `requirements.txt` → VGGT + LightGlue → SAM 3 + DVLT + LoopMap → pytorch3d
 → nvdiffrast → backend CUDA extensions → `tetra_triangulation` → the `augenblick` package itself
 (so the separate `pip install -e .` in the quick start is a no-op after a full setup). The
 import check covers the SuGaR/2DGS/PGSR/MILo rasterizers and `tetranerf` but **not** GW's,
@@ -213,6 +213,8 @@ The editable installs carry their own dependency lists, which the constraint fil
   and are mirrored in `requirements.txt`.
 - `src/libs/dvlt` — stage 4/9, `--no-deps` for the same reason; every dep it lists is already a
   `requirements.txt` entry (backend-dvlt.md).
+- `src/libs/loopmap` — stage 4/9, `dependencies = []` (local patch); everything it imports is already
+  a `requirements.txt` entry. Nothing is compiled, so the editable install is safe in every env.
 - `src/libs/pytorch3d` — `install_requires=["iopath"]`.
 - `src/libs/gluemap` — `dependencies = []` (local patch); its Python deps are a
   `requirements.txt` block, and its C++ deps (Ceres, METIS) come from conda in stage 8c.
@@ -257,7 +259,7 @@ index (`git ls-files --stage | awk '$1=="160000"'`); edits inside them do not co
 repo. **`src/libs/sugar` is not a submodule** (older docs claimed it was); it is vendored
 in-tree, as are `src/libs/2dgs`, `src/libs/pgsr`, `src/libs/gaussian_wrapping`, `src/libs/vggt`,
 and the trimmed, locally patched `src/libs/sam3`, `src/libs/dvlt`, `src/libs/geosvr`,
-`src/libs/milo`, `src/libs/gluemap` and `src/libs/blast3r`.
+`src/libs/milo`, `src/libs/gluemap`, `src/libs/blast3r` and `src/libs/loopmap`.
 
 ## GPU notes
 

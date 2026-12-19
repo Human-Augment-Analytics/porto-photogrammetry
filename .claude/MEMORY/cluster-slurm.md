@@ -55,6 +55,7 @@ Both dirs carry the same set unless a row says otherwise.
 | `colmap_sfm.sbatch` | Masked COLMAP SfM |
 | `gluemap_sfm.sbatch` | GLUEMAP -> COLMAP; **HPG only**, defaults to `GPU=b200` (the only env carrying it); weights from `TORCH_HOME`/`HF_HOME`; takes `SFM_TAG=` |
 | `blast3r_sfm.sbatch` | BLASt3R -> COLMAP; **HPG only**, defaults to `GPU=b200` (the only env carrying it); weights from `HF_HOME`; takes `SFM_TAG=` |
+| `loopmap_sfm.sbatch` | LoopMap -> COLMAP; **HPG only**, defaults to `GPU=b200`; gated weights from `HF_HOME`; takes `SFM_TAG=` |
 | `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
 | `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
 | `recon.sbatch` | `BACKEND=2dgs\|sugar\|pgsr\|gw\|geosvr\|milo\|neus2`, `SFM=<name>` picks the input SfM |

@@ -1,8 +1,8 @@
 # Data Preparation and SfM Entry Points
 
 All SfM paths emit the same COLMAP scene layout — see [scene-format.md](scene-format.md). Every
-method takes `--scene <dir> --output <dir>`. Six build a model from images alone (`vggt`,
-`dvlt`, `colmap`, `glomap`, `gluemap`, `blast3r`); two are `SceneRefiner`s that need an existing
+method takes `--scene <dir> --output <dir>`. Seven build a model from images alone (`vggt`,
+`dvlt`, `loopmap`, `colmap`, `glomap`, `gluemap`, `blast3r`); two are `SceneRefiner`s that need an existing
 `sparse/0/` (`turntable`, `hull`).
 
 ## Data preparation
@@ -93,6 +93,29 @@ symlinked like VGGT.
   indexing on ~276-frame scenes; chunking does not change the output.
 - Weights `nvidia/dvlt` come from the HF hub into `$HF_HOME`. Vendoring and licence:
   [backend-dvlt.md](backend-dvlt.md).
+
+## LoopMap → COLMAP (`augenblick sfm loopmap`)
+
+```bash
+augenblick sfm loopmap --scene <dir> --output <dir> \
+    [--use_masks] [--mask_input] [--mask_fill 1.0] [--long_side 512] [--max_steps 32] [--stop_cutoff 0.2] \
+    [--accelerate {off,auto,balanced,sparse,low_vram}] [--quantize_weights] \
+    [--no-filter_edges] [--max_points 100000] [--seed 42]
+```
+
+Meta's looped VGGT-Ω, with the same contract as `sfm dvlt`: one PINHOLE camera per image at its original
+size, one observation per 3D point, plus `sparse/0/points.ply`. It needs a CUDA GPU and gated weights.
+
+- `images/` flat, `.jpg .jpeg .png`, one aspect ratio (within 1%; resolutions may mix), EXIF
+  orientation 1; `--long_side` a multiple of 16.
+- `--use_masks` discards images without a mask (logged) and drops off-mask points. The network still
+  sees the background, so poses change only through the discarded images.
+- `--mask_input` (needs `--use_masks`) also blanks the background before the network sees it
+  (`--mask_fill`: 1 white, 0 black), which does change the poses. It recovered the mid-scan flip on one of
+  two scenes, but not accurately enough to mesh; without it the flip is missed on both.
+- `--stop_cutoff 0` runs exactly `--max_steps` passes.
+- The defaults run the exact model; `--accelerate` and `--quantize_weights` approximate it. Frame map,
+  weights, results, licence (noncommercial, outputs included): [backend-loopmap.md](backend-loopmap.md).
 
 ## Masked COLMAP (`augenblick sfm colmap`)
 

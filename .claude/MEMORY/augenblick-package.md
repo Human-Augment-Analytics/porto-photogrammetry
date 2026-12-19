@@ -42,7 +42,7 @@ augenblick recon --list
 
 `sfm`/`recon` take `--scene`; `mask` takes `--images` (a flat images folder — it produces a
 scene rather than consuming one). Methods: mask `rembg`, `threshold`, `sam3`; SfM `vggt`,
-`dvlt`, `colmap`, `turntable`, `hull`; reconstruction `2dgs`, `sugar`, `pgsr`, `gw`, `geosvr`, `milo`, `neus2`.
+`dvlt`, `loopmap`, `colmap`, `glomap`, `gluemap`, `blast3r`, `turntable`, `hull`; reconstruction `2dgs`, `sugar`, `pgsr`, `gw`, `geosvr`, `milo`, `neus2`.
 Evaluation is deliberately **not** a stage here: `python -m augenblick.eval.{nvs,mesh,scale}`
 (see pipeline-evaluation.md).
 
@@ -66,7 +66,7 @@ Exit codes, which SLURM guards depend on:
 core/     errors, Scene, config bridge, registry, process.run, StageTimer, Method ABC + mixins
 masking/  base (MaskMethod, MaskResult, write/postprocess helpers) + rembg, threshold, sam3
 sfm/      base (SfMMethod, SceneRefiner, link_dir, drop_unsupported_frames, masks_by_stem)
-          + vggt, dvlt, colmap, glomap, gluemap, blast3r, turntable, hull
+          + vggt, dvlt, loopmap, colmap, glomap, gluemap, blast3r, turntable, hull
 reconstruction/  base (ReconstructionMethod, SubprocessBackend, Stage, EvalParams,
           ResolutionParams) + the five backends
 eval/     split, metrics, nvs, mesh, scale — library + `python -m` mains, no registry
