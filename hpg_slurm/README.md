@@ -15,6 +15,7 @@ sbatch hpg_slurm/vggt_ba_sfm.sbatch
 sbatch hpg_slurm/dvlt_sfm.sbatch                # RTX only
 sbatch hpg_slurm/gluemap_sfm.sbatch             # B200 only (defaults GPU=b200, hpg-b200)
 sbatch hpg_slurm/blast3r_sfm.sbatch             # B200 only (defaults GPU=b200, hpg-b200)
+sbatch hpg_slurm/loopmap_sfm.sbatch             # defaults GPU=b200, hpg-b200
 sbatch hpg_slurm/colmap_sfm.sbatch
 SFM=colmap sbatch hpg_slurm/turntable_sfm.sbatch
 SFM=colmap sbatch hpg_slurm/hull_sfm.sbatch
@@ -37,8 +38,8 @@ empty. `turntable_sfm.sbatch` and `hull_sfm.sbatch` take `SFM=colmap|vggt|vggt_b
 `colmap`) and run that SfM first if its output is missing. Scenes are sorted, so an array index
 maps to the same scene across submissions. Extra flags are forwarded to the `augenblick` CLI.
 
-`vggt_sfm`, `vggt_ba_sfm`, `dvlt_sfm`, `gluemap_sfm` and `blast3r_sfm` take `SFM_TAG=` (default `vggt`,
-`vggt_ba`, `dvlt`, `gluemap`, `blast3r`),
+`vggt_sfm`, `vggt_ba_sfm`, `dvlt_sfm`, `gluemap_sfm`, `blast3r_sfm` and `loopmap_sfm` take `SFM_TAG=`
+(default `vggt`, `vggt_ba`, `dvlt`, `gluemap`, `blast3r`, `loopmap`),
 which names the output dir and the timing method, so runs with different flags coexist:
 
 ```bash
@@ -85,6 +86,7 @@ For anything not covered, copy `template.sbatch` and edit its command block.
 | `dvlt_sfm.sbatch` | DVLT -> COLMAP (feed-forward, no BA), one array task per scene; RTX env only |
 | `gluemap_sfm.sbatch` | GLUEMAP (vggt backbone) -> COLMAP, one array task per scene; B200 env only |
 | `blast3r_sfm.sbatch` | BLASt3R (one GPU bundle adjustment) -> COLMAP, one array task per scene; B200 env only |
+| `loopmap_sfm.sbatch` | LoopMap (feed-forward, no BA) -> COLMAP, one array task per scene; B200 by default |
 | `colmap_sfm.sbatch` | Masked COLMAP SfM |
 | `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
 | `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
@@ -178,7 +180,7 @@ method,scene,gpu,n_images,seconds,exit_code,note,jobid,node,finished
 `HOST_OOM`, `KILLED_OR_TIMEOUT` or `FAILED`. The `gpu` column records the hardware **actually
 allocated**, not the `GPU=` target — on a MIG node it reads `<model>_<profile>`.
 
-The `colmap`, `vggt`, `vggt_ba`, `dvlt`, `gluemap` and `blast3r` jobs also echo two machine-readable lines per task, for scraping a run summary
+The `colmap`, `vggt`, `vggt_ba`, `dvlt`, `gluemap`, `blast3r` and `loopmap` jobs also echo two machine-readable lines per task, for scraping a run summary
 out of the logs without re-reading the CSV:
 
 ```
