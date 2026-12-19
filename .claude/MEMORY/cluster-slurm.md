@@ -1,42 +1,31 @@
 # Cluster execution (SLURM)
 
-Batch job scripts live in two parallel sets: `hpg_slurm/` (HiPerGator) and `pace_slurm/`
-(PACE ICE), replacing the manual `salloc ... --gpus=1` workflow. The job logic is identical;
-only cluster specifics differ (account, partition, GPU selection, modules, conda root, data
-roots). Each dir has its own README.
+Job scripts live in `hpg_slurm/` (HiPerGator) and `pace_slurm/` (PACE ICE). The shared jobs use the same
+logic, but HPG has extra jobs and options, marked below. Account, partition, GPU selection, modules, conda
+root and data roots differ. Each dir has a README.
 
 ## Site facts
 
 ### HiPerGator (`hpg_slurm/`)
 
-- Slurm 25.11.6. Account `arthur.porto` (an `arthur.porto-phenomics` association also exists).
-- Partitions in use: `hpg-rtx6000` (45 nodes, `Gres=gpu:rtx_pro_6000:8`, MaxTime 14 days) and
-  `hpg-b200` (60 nodes, `Gres=gpu:b200:8`). Others exist: `hpg-default`, `hpg-milan`,
-  `hpg-turin`, `bigmem`, `hpg-dev` (12 h).
-- Prebuilt envs at `/blue/arthur.porto/srizvi63.gatech/conda/`: `augenblick_rtx_pro_6000`,
-  `augenblick_b200`, `gaussian_wrapping`, `meshroom` — *not* the `augenblick` env in the README
-  quick start. The name follows the **card**, not the alias: `GPU=rtx6000` selects
-  `augenblick_rtx_pro_6000`.
-- Selects a GPU with `--gpus=1` plus a per-model **partition**. `scene_common.sh` warns (never
-  aborts) when `GPU=` and the partition disagree, since that runs one card's env on another's
-  hardware.
-- **Meshroom is half-installed**: AliceVision is at
-  `/blue/arthur.porto/srizvi63.gatech/alicevision` (binaries, sensor DB, voctree all present),
-  but `$MESHROOM_ROOT` does not exist, so `meshroom_common.sh` exits 2 pointing at
-  `meshroom-setup.md`. Verified 2026-09-21.
+- Slurm 25.11.6. Account `arthur.porto` (`arthur.porto-phenomics` also exists).
+- Partitions in use: `hpg-rtx6000` (45 nodes, `gpu:rtx_pro_6000:8`, max 14 days) and `hpg-b200` (60 nodes,
+  `gpu:b200:8`). Others: `hpg-default`, `hpg-milan`, `hpg-turin`, `bigmem`, `hpg-dev` (12 h).
+- Select a GPU with `--gpus=1` plus a per-model **partition**. `scene_common.sh` only warns when `GPU=`
+  and the partition disagree.
+- Conda root is `/blue/arthur.porto/srizvi63.gatech/conda/`. It also holds `gaussian_wrapping` and `meshroom`.
+- **Meshroom is half-installed** (verified 2026-09-21). AliceVision is complete at
+  `/blue/arthur.porto/srizvi63.gatech/alicevision`, but `$MESHROOM_ROOT` does not exist.
+  `meshroom_common.sh` exits 2 and points at `meshroom-setup.md`.
 
 ### PACE ICE (`pace_slurm/`)
 
-- No `--account` line: ICE assigns the account (`coc-ice`) itself. Partition `ice-gpu` (16 h),
-  with `ice-bw-gpu` (18 h) for the Blackwell nodes.
-- Selects a GPU with `--gres=gpu:<model>:1`, **not** a partition. Switching card means changing
-  the gres. Per-model availability and counts: `pace_slurm/README.md`.
-- Conda root `$HOME/scratch/conda` (home is capped at 30 GB); all envs are cu129 / torch 2.9.1
-  / numpy 2.x. `conda.sh` is not on the default path; `common.sh` sources it from the PACE
-  anaconda install and takes a `CONDA_SH` override.
-- PACE has no `xerces`/`yasm` modules; nothing here needs them, so its `common.sh` omits them.
-- Never submit a bare `--gres=gpu:1` — the `mi210` nodes are AMD/ROCm and every CUDA backend
-  fails there.
+- No `--account` line: ICE assigns `coc-ice`. Partitions: `ice-gpu` (16 h), `ice-bw-gpu` (18 h, Blackwell).
+- Select a GPU with `--gres=gpu:<model>:1`, **not** a partition. Availability: `pace_slurm/README.md`.
+- Never submit a bare `--gres=gpu:1`. The `mi210` nodes are AMD, and every CUDA backend fails there.
+- Conda root is `$HOME/scratch/conda` (home is capped at 30 GB). `common.sh` sources `conda.sh` from the PACE
+  anaconda install (override: `CONDA_SH`).
+- PACE has no `xerces`/`yasm` modules, and nothing here needs them.
 
 ## Files
 
@@ -44,139 +33,132 @@ Both dirs carry the same set unless a row says otherwise.
 
 | File | Role |
 |------|------|
-| `scene_common.sh` | Roots, scene discovery, banner, timing CSV. Sourced by the two setup files below, never by a job directly |
-| `common.sh` | GPU switch, module loads, `HF_HOME`/`TORCH_HOME` exports, conda activate; then sources `scene_common.sh`. On HPG an exported `CONDA_ENV=<prefix>` overrides the per-GPU env (used to run jobs against a cloned test env); the banner's `conda env :` line shows which ran |
-| `meshroom_common.sh` | AliceVision env + sm gate (`MESHROOM_MAX_SM`); then sources `scene_common.sh` |
+| `scene_common.sh` | Roots, scene discovery, banner, timing CSV. Sourced by the two setup files below, never by a job |
+| `common.sh` | GPU switch, modules, `HF_HOME`/`TORCH_HOME`, conda activate, then `scene_common.sh`. On HPG an exported `CONDA_ENV=<prefix>` overrides the per-GPU env. The banner's `conda env :` line shows which ran |
+| `meshroom_common.sh` | AliceVision env + sm gate (`MESHROOM_MAX_SM`), then `scene_common.sh` |
 | `template.sbatch` | Copy-and-edit starting point |
-| `mask.sbatch` | `MASK_METHOD=rembg\|threshold\|sam3`; consumes `<scene>/images`, emits a scene. `sam3` preflights CUDA |
-| `vggt_sfm.sbatch` | VGGT -> COLMAP, one array task per scene |
-| `vggt_ba_sfm.sbatch` | Same with `--use_ba` |
-| `dvlt_sfm.sbatch` | DVLT -> COLMAP; **HPG only**, refuses any `GPU` but `rtx6000` (the only env carrying DVLT) |
+| `mask.sbatch` | `MASK_METHOD=rembg\|threshold\|sam3`. Consumes `<scene>/images`, emits a scene |
+| `vggt_sfm.sbatch`, `vggt_ba_sfm.sbatch` | VGGT → COLMAP, without and with `--use_ba` |
+| `dvlt_sfm.sbatch` | DVLT → COLMAP. **HPG only**, refuses any `GPU` but `rtx6000` |
 | `colmap_sfm.sbatch` | Masked COLMAP SfM |
-| `turntable_sfm.sbatch` | Turntable refinement; runs the input SfM first if absent (`SFM=`) |
-| `hull_sfm.sbatch` | Visual-hull init; same, and requires masks |
+| `turntable_sfm.sbatch` | Turntable refinement |
+| `hull_sfm.sbatch` | Visual-hull init |
 | `recon.sbatch` | `BACKEND=2dgs\|sugar\|pgsr\|gw\|geosvr\|milo\|neus2`, `SFM=<name>` picks the input SfM |
 | `meshroom_benchmark.sbatch` | Meshroom baseline |
-| `setup_env.sbatch` | Builds `augenblick_<card>` on a node of that GPU; refuses an arch mismatch |
+| `setup_env.sbatch` | Builds `augenblick_<card>` on a node of that GPU. Refuses an arch mismatch |
+| `scale_markers.sbatch` | Marker detection + metric scale for one scene, CPU-only (HPG only) |
+| `geometry_eval.sbatch` | `eval.mesh` for one mesh, CPU-only (HPG only) |
 | `prepare_neurips.sbatch` | Flattens raw NeurIPS objects into `<scene>/{images,masks}` (HPG only) |
 
-The split exists because discovery, the array-index mapping and the timing CSV must be
-identical across methods for results to compare; env setup is the one thing that legitimately
-differs, so it stays in the callers. They set `GPU` and `CONDA_ENV` first, and may set
-`BANNER_EXTRA`.
+Discovery, the array-index mapping and the timing CSV must be identical across methods for results to
+compare, so they live in `scene_common.sh`. Env setup stays in its callers, which set `GPU` and
+`CONDA_ENV` first and may set `BANNER_EXTRA`.
 
-All jobs take `--scene`/`--output` built from the roots, not positionals, and forward `"$@"`
-to the CLI. `turntable_sfm`/`hull_sfm` take `SFM=colmap|vggt|vggt_ba` (default `colmap`) and run
-that SfM first when its output is missing. On HPG, `vggt_sfm`, `vggt_ba_sfm` and `dvlt_sfm`
-also take `SFM_TAG=` (default the method name), which names both the output dir and the timing
-method, so runs with different flags (`SFM_TAG=vggt-p50 ... --conf_perc_thresh 50`) sit side
-by side; `recon.sbatch`'s `SFM=` then selects that tag. Scenes are **sorted**, so an array index maps to the same scene across
-submissions — hence discovery must skip none: it matches `images/` with `-type d -o -xtype d`,
-since a symlinked `images/` would drop the scene and shift every later index.
+## Job behaviour
 
-Two notes for any script chaining mask -> SfM -> recon over one scene: a flat scene set is
-auto-detected, but a non-default `DATA_ROOT` must be exported *before* sourcing; and keying
-outputs by GPU (`<root>/<gpu>/<scene>/...`) is what lets one scene run on several cards
-without the runs overwriting each other.
+- The pipeline jobs build `--scene`/`--output` from the roots and forward `"$@"` to the CLI.
+- `turntable_sfm` and `hull_sfm` take `SFM=colmap|vggt|vggt_ba` (default `colmap`) and run that SfM first
+  when its output is missing.
+- On HPG, `vggt_sfm`, `vggt_ba_sfm` and `dvlt_sfm` take `SFM_TAG=` (default: the method name). It names
+  the output dir and the timing method, so runs with different flags stay separate
+  (`SFM_TAG=vggt-p50 ... --conf_perc_thresh 50`). `recon.sbatch`'s `SFM=` then selects that tag.
+- On HPG, `SCENE_ROOT=<dir>` makes `recon` and `meshroom_benchmark` read `<dir>/<scene>` instead of
+  `<scene>/<SFM>/`. `SFM=` still names the output.
+- On HPG, `meshroom_benchmark` with `SFM=<name>` runs `--from_sfm` and writes `<scene>/<name>-meshroom/`.
+- `mask` writes `$RESULT_ROOT/<method>/<scene>/`, or `$RESULT_ROOT/<scene>/` with `OUT_LAYOUT=flat`.
+- Scenes are **sorted**, so an array index maps to the same scene across submissions. Discovery must
+  therefore skip none. It matches `images/` with `-type d -o -xtype d`, because skipping a symlinked
+  `images/` would shift every later index.
 
-COLMAP on ~660 images costs 1-3 h, so a chained script should reuse a converged `sparse/0`
-rather than redo it after a later-stage failure — else every recon OOM pays for SfM twice.
+For a script that chains mask → SfM → recon:
 
-## Masking stage
-
-The default method (`rembg`) needs `rembg` + `onnxruntime-gpu`, both ordinary
-`requirements.txt` entries, so every `augenblick_*` env carries them and a masking job uses the
-per-GPU env `common.sh` already selects.
-
-`common.sh` prepends the `site-packages/nvidia/*/lib` dirs (15 of them) to `LD_LIBRARY_PATH`
-after `conda activate`. torch preloads those libraries itself, but rembg imports onnxruntime
-without torch, so without the hook ORT finds no `libcudnn.so.9`/`libcufft.so.11` and drops to
-CPU.
+- Flat scene sets are detected automatically, but export a non-default `DATA_ROOT` *before* sourcing.
+- Key outputs by GPU (`<root>/<gpu>/<scene>/...`) so that runs on several cards do not overwrite each
+  other.
+- Reuse a converged `sparse/0`. COLMAP on ~660 images costs 1-3 h.
 
 ## Data roots
 
-Both centralise them in `scene_common.sh`: HPG uses absolute `/blue/...` paths, PACE derives
-its own from the checkout (on scratch). Override either in the environment.
+Set in `scene_common.sh`, overridable in the environment.
 
 | | HiPerGator | PACE ICE |
 |---|---|---|
 | `DATA_ROOT` | `/blue/arthur.porto/data/datasets/photogrammetry/neurips/prepared` | `$REPO_ROOT/data/main` |
 | `RESULT_ROOT` | `/blue/arthur.porto/srizvi63.gatech/results/neurips` | `$REPO_ROOT/output` |
 
-In: `<scene>/prepared/{images,masks}` (nested) or `<scene>/{images,masks}` (flat), auto-detected.
-Out: `<scene>/<sfm>[-<backend>]/`. Runs under an older `<scene>/all/<sfm>/` predate the current
-scripts and are not discovered by them.
-
-**Discovery matches at a fixed depth, so `DATA_ROOT` must be the dir whose immediate children
-are the scenes.** The HPG `main` set is now `.../photogrammetry/main/specimens`: `main/` gained
-`specimens/` and `realityscan/` above the scenes, so pointing `DATA_ROOT` at `main/` finds no
-`prepared/` dirs, falls back to `flat`, then finds nothing. Verified 2026-09-21 on disk:
-6 scenes under `main/specimens`, 76 under `neurips/prepared`.
+- In: `<scene>/prepared/{images,masks}` (nested) or `<scene>/{images,masks}` (flat), auto-detected.
+- Out: `<scene>/<sfm>[-<backend>]/`. Current scripts do not discover older `<scene>/all/<sfm>/` runs.
+- **`DATA_ROOT` must be the dir whose immediate children are the scenes.** The HPG `main` set is
+  `.../photogrammetry/main/specimens`. With `main/` itself, discovery finds nothing. On disk 2026-09-21: 6
+  scenes under `main/specimens`, 76 under `neurips/prepared`.
 
 ## Timing rows
 
-`scene_common.sh` appends one row per job to `$RESULT_ROOT/_timing/sfm_timings.csv`. Schema,
-columns and the MIG caveat: either dir's `README.md`. Notes are `UNSUPPORTED_ARCH`, `GPU_OOM`,
-`HOST_OOM`, `KILLED_OR_TIMEOUT` or `FAILED`.
+Jobs that call `start_timing` append one row to `$RESULT_ROOT/_timing/sfm_timings.csv`: `mask`, `colmap`,
+`vggt`, `vggt_ba`, `meshroom`, and on HPG also `dvlt` and `recon`. `turntable` and `hull` write none. Schema
+and the MIG caveat: either dir's `README.md`. Notes are `UNSUPPORTED_ARCH`, `GPU_OOM`, `HOST_OOM`,
+`KILLED_OR_TIMEOUT` or `FAILED`.
 
-On HPG the same hook also prints a `RESULT scene=... sfm=... exit=... seconds=...` line, which
-pairs with the `SCENE_INFO` line the four feed-forward/COLMAP SfM jobs echo (`colmap`, `vggt`,
-`vggt_ba`, `dvlt`) so a run summary can be scraped from
-the logs. That is why `start_timing` takes an optional third argument (the method) there: one
-trap emitting both the CSV row and the marker, rather than two racing to be the EXIT handler.
+On HPG the same EXIT trap also prints `RESULT scene=... sfm=... exit=... seconds=...`. It pairs with the
+`SCENE_INFO` line of the `colmap`, `vggt`, `vggt_ba` and `dvlt` jobs, so logs can be scraped. This is why
+`start_timing` takes an optional third argument (the method) there.
 
-Two traps that bite when editing it:
+Two traps when you edit it:
 
-- **The header is written only when the file does not exist**, so changing the schema silently
-  misaligns every CSV already on disk. Migrate them, or the two writers disagree.
-- **A timeout is invisible by exit code** — Slurm SIGTERMs at the time limit and bash's EXIT
-  trap then sees status 0. The trap greps the job's own `.err` for `DUE TO TIME LIMIT` before
-  trusting the status. Any new classification must go *before* the `$status -ne 0` check.
+- **The header is written only when the file does not exist.** A schema change silently misaligns every
+  existing CSV. Migrate them.
+- **A timeout is invisible by exit code.** Slurm sends SIGTERM and the EXIT trap sees status 0. The trap
+  greps the job's `.err` for `DUE TO TIME LIMIT` first. Put any new classification *before* the
+  `$status -ne 0` check.
 
 ## GPU switch
 
-`GPU=<name>` selects env, CUDA module, and `TORCH_CUDA_ARCH_LIST`. It does **not** change the
-partition or gres; pass those too.
+`GPU=<name>` selects the env, CUDA module and `TORCH_CUDA_ARCH_LIST`. It does **not** change the partition
+or gres. Pass those too.
 
-| Cluster | GPU | Env | CUDA module | Arch |
-|---|-----|-----|-------------|------|
-| HPG | `rtx6000` (default) | `augenblick_rtx_pro_6000` | `cuda/13.0.2` | 12.0 |
-| HPG | `b200` | `augenblick_b200` | `cuda/12.8` | 10.0 |
-| PACE | `a100` (default) | `augenblick_a100` | `cuda/12.9.1` | 8.0 |
-| PACE | `l40s` | `augenblick_l40s` | `cuda/12.9.1` | 8.9 |
-| PACE | `a40` | `augenblick_a40` | `cuda/12.9.1` | 8.6 |
-| PACE | `h100` / `h200` | `augenblick_h100` / `augenblick_h200` | `cuda/12.9.1` | 9.0 |
-| PACE | `rtx_pro_6000` | `augenblick_rtx_pro_6000` | `cuda/12.9.1` | 12.0 |
+| Cluster | GPU | Env | CUDA module |
+|---|-----|-----|-------------|
+| HPG | `rtx6000` (default) | `augenblick_rtx_pro_6000` | `cuda/13.0.2` |
+| HPG | `b200` | `augenblick_b200` | `cuda/12.8` |
+| PACE | `a100` (default), `l40s`, `a40`, `h100`, `h200`, `rtx_pro_6000` | `augenblick_<GPU>` | `cuda/12.9.1` |
 
-Arch strings mirror `GPU_ARCH` in the matching `scripts/setup_<gpu>.sh`; `common.sh` exits 2 with a build hint if the env is absent.
-PACE `h200` builds with `setup_h100.sh` (same sm_9.0), and `rtx_pro_6000` needs
-`--partition=ice-bw-gpu` as well as its gres. The HPG CUDA modules are the ones each env was
-*built* with, which no longer match the wrappers' `cuda/12.9.1` — see environment-and-gpu.md. Note: `scripts/auto_setup.sh` maps compute cap 8.9 to `setup_l40s.sh`, which serves every Ada
-sm_8.9 card (L40S, L40, RTX 6000 Ada) — the RTX 6000 Ada is a *different* card from the Blackwell RTX Pro 6000 on `hpg-rtx6000`.
+- The arch matches `GPU_ARCH` in the GPU's setup wrapper (environment-and-gpu.md). `common.sh` exits 2 with a
+  build hint if the env is absent.
+- **On PACE, `colmap`, `vggt` and `mask` request an L40S, but `GPU` still defaults to `a100`.** Submit them with
+  `GPU=l40s`, or they load the A100 env.
+- PACE `rtx_pro_6000` also needs `--partition=ice-bw-gpu`.
+- The RTX 6000 Ada is a *different* card from the Blackwell RTX Pro 6000 on `hpg-rtx6000`.
 
-## Deliberate choices
+## Memory
 
-- **No `module load colmap/3.11`, no `export -f colmap`.** Every SfM path goes through the
-  `pycolmap` Python API from the conda env and never shells out, so no COLMAP binary is needed.
-- `module purge` first, since a batch shell inherits no `~/.bashrc`.
-- For the same reason `common.sh` exports `HF_HOME`/`TORCH_HOME` (both overridable) — to
-  `$HOME/scratch/` on PACE, `/blue/arthur.porto/srizvi63.gatech/cache/` on HPG. Without them
-  every checkpoint-fetching job (VGGT ~4 GB, SAM 3 ~2 GB, DVLT, GeoSVR's Depth-Anything-V2-Large
-  1.3 GB) re-downloads into `$HOME/.cache`, against a 30 GB home quota.
-- `conda activate` requires sourcing `conda.sh` first in a non-interactive shell.
-- `--mem` set explicitly (the interactive `salloc` let it default), per job: `turntable` 24 gb,
-  `mask` 32, `hull`/`dvlt` 48, `colmap`/`recon`/`meshroom`/`template` 64, `vggt`/`vggt_ba` 96
-  (PACE `setup_env` 10, HPG 64). **64 gb is not enough for 2DGS mesh extraction on a ~660-image
-  scene** — TSDF at `--mesh_res 4096` peaked at 97 GiB RSS and was `oom_kill`ed at 64 gb; 192 gb
-  cleared it. **GeoSVR needs ~128 gb** on a 432 × 24 MP scene (peaks ~71 GiB holding every
-  decoded image and mask). Nodes here carry 515–2063 gb, so headroom is free. A host-RAM OOM reads as state
-  `OUT_OF_MEMORY`, return code `-9`/SIGKILL and a `Detected 1 oom_kill event` line — **not** a
-  CUDA OOM, and not a finding about the GPU.
-- **Slurm snapshots the batch script at submit time.** Editing an sbatch file after `sbatch`
-  returns does not affect the queued or running job — save first, then submit, and never issue
-  the edit and the `sbatch` in the same breath.
-- `scontrol update MinMemoryNode=` wants **megabytes with no suffix** (`196608`); `192G` is
-  rejected as "Invalid MinMemoryNode value".
-- Slurm copies the script to `/var/spool`, so `$0` cannot locate the repo; each script resolves
-  `common.sh` via `$SLURM_SUBMIT_DIR` and errors out if submitted from elsewhere.
-- Logs to `<dir>/logs/%x-%A_%a.{out,err}` (`%x-%j` for the non-array template), gitignored.
+| Job | `--mem` |
+|---|---|
+| `turntable` | 24 gb |
+| `mask` | 32 gb |
+| `hull`, `dvlt` | 48 gb |
+| `colmap`, `recon`, `meshroom`, `template` | 64 gb |
+| `vggt`, `vggt_ba` | 96 gb |
+| `setup_env` | PACE 10 gb, HPG 64 gb |
+
+- 2DGS and GeoSVR can need more than `recon`'s default, and MILo comes close. Their backend files give the
+  measured peaks.
+- Nodes carry 515–2063 gb, so headroom is free.
+- A host-RAM OOM shows state `OUT_OF_MEMORY`, return code `-9`/SIGKILL and `Detected 1 oom_kill event`. It
+  is **not** a CUDA OOM.
+- `scontrol update MinMemoryNode=` wants **megabytes with no suffix** (`196608`, not `192G`).
+
+## Batch-environment facts
+
+- **There is no COLMAP module**, and nothing here needs one.
+- A batch shell inherits no `~/.bashrc`. The scripts therefore run `module purge`, source `conda.sh` before
+  `conda activate`, and export `HF_HOME`/`TORCH_HOME` (PACE `$HOME/scratch/`, HPG
+  `/blue/arthur.porto/srizvi63.gatech/cache/`). Without those exports, multi-GB checkpoints download again
+  into the home quota.
+- **rembg needs `LD_LIBRARY_PATH`.** `common.sh` prepends the `site-packages/nvidia/*/lib` dirs after
+  `conda activate`. torch preloads those libraries itself, but rembg imports onnxruntime without torch.
+  Without the hook ORT falls back to CPU.
+- **Slurm snapshots the batch script at submit time.** Save first, then submit. Later edits do not affect
+  the job.
+- Slurm copies the script to `/var/spool`, so `$0` cannot locate the repo. Scripts find `common.sh` through
+  `$SLURM_SUBMIT_DIR`. Submit from the repo root.
+- Logs go to `<dir>/logs/%x-%A_%a.{out,err}` (`%x-%j` for non-array jobs), gitignored.

@@ -1,130 +1,101 @@
 # CLAUDE.md
 
-Guidance for Claude Code (claude.ai/code) working in this repository.
+Guidance for Claude Code (claude.ai/code) in this repository.
 
-**Keep this file short.** It is orientation only: what the project is, which entry point to
-reach for, and the gotchas that change what you type. All depth — full flag lists, backend
-internals, parameter tables, algorithm walk-throughs — lives in `.claude/MEMORY/`. When you
-document something new, put the detail in the matching MEMORY file (or add one and index it
-below); only add to CLAUDE.md if it changes how the repo is invoked or navigated.
+**Each fact has one home.** Detail grows down this hierarchy, and a lower file never repeats a higher one:
 
-**`.claude/MEMORY/` is the durable record of how this repo works.** When you learn something
-about it that would still be true next session and is not already obvious from the code — a
-non-obvious flag interaction, a backend quirk, a path that must match elsewhere, a trap that
-cost real debugging time — offer to write it to the matching MEMORY file. Verify it before
-writing, and say what you verified it against. These files are committed, so propose the edit
-rather than making it silently, and keep the entry to the shortest form that stays useful.
+1. `CLAUDE.md`: which command to run, and gotchas that change what you type. Keep it short.
+2. `MEMORY/pipeline-<family>.md`: one stage. Its flags, contracts, requirements and outputs.
+3. `MEMORY/backend-<method>.md`: one method. Its internals, traps, measurements, patches and licence.
 
-Not everything belongs here: one-off session state, personal preferences, and anything the code
-or git history already records stay out. A fact about *the repo* goes in `MEMORY/`; a fact about
-*how the user works* is Claude's own per-user memory and never lands in this tree.
+The other `MEMORY/` files each own one cross-cutting topic. Link to a fact instead of copying it.
+
+**`.claude/MEMORY/` is the durable record of how this repo works.** When you learn a fact that will
+still be true next session and that the code does not make obvious, offer to record it. Examples are
+a flag interaction, a backend quirk, a path that must match elsewhere, or a trap that cost debugging
+time.
+
+- Verify the fact first, and say what you verified it against.
+- These files are committed. Propose the edit, do not make it silently, and keep it short.
+- Leave out session state, personal preferences, and anything the code or git history records. Facts
+  about *how the user works* belong in Claude's per-user memory, never in this tree.
 
 ## MEMORY index
 
+**Pipeline families**
+
 | File | Contents |
 |------|----------|
-| [environment-and-gpu.md](MEMORY/environment-and-gpu.md) | Install via `scripts/`, per-GPU wrappers, numpy/build gotchas, submodules, GPU notes |
-| [data-morphosource.md](MEMORY/data-morphosource.md) | MorphoSource downloader: flags, project 000381689 contents, API gotchas |
-| [pipeline-masking.md](MEMORY/pipeline-masking.md) | The `mask` stage: contract, `rembg`/`threshold`/`sam3` methods, `--images` input, why it exists |
-| [pipeline-sfm.md](MEMORY/pipeline-sfm.md) | Data prep + all five SfM entry points with full flags (incl. turntable algorithm, hull carving) |
-| [pipeline-reconstruction.md](MEMORY/pipeline-reconstruction.md) | The five reconstruction wrappers, their flags, and output paths |
-| [pipeline-evaluation.md](MEMORY/pipeline-evaluation.md) | The `eval` package: split, masked NVS metrics, mesh scoring, registration modes |
-| [pipeline-scale.md](MEMORY/pipeline-scale.md) | Metric scale from printed scale bars: inputs, windows, acceptance gates |
-| [scene-format.md](MEMORY/scene-format.md) | COLMAP scene layout, mask naming, end-to-end data flow |
-| [backend-vggt.md](MEMORY/backend-vggt.md) | VGGT architecture, utils, COLMAP conversion, coordinate conventions |
-| [backend-dvlt.md](MEMORY/backend-dvlt.md) | DVLT install, trimmed vendoring + local patches, weights licence |
-| [backend-sugar.md](MEMORY/backend-sugar.md) | SuGaR four-stage pipeline, extraction, components |
-| [backend-2dgs.md](MEMORY/backend-2dgs.md) | 2DGS surfels, losses, TSDF/marching-cubes extraction |
-| [backend-pgsr.md](MEMORY/backend-pgsr.md) | PGSR planar Gaussians, multi-view losses, TSDF meshing |
-| [backend-gaussian-wrapping.md](MEMORY/backend-gaussian-wrapping.md) | GW three stages, components, CUDA submodule matrix |
-| [backend-geosvr.md](MEMORY/backend-geosvr.md) | GeoSVR sparse voxels, yacs CLI fixes, outputs, vendoring + local patches |
-| [backend-neus2.md](MEMORY/backend-neus2.md) | NeuS2 hash-grid SDF: four stage scripts in the vendored tree, unit-sphere normalisation, `pyngp` CMake build, local patches |
-| [backend-milo.md](MEMORY/backend-milo.md) | MILo mesh-in-the-loop: two recipes, extractors, shared GW/SuGaR builds, RaDe-GS rename, local patches |
-| [baseline-meshroom.md](MEMORY/baseline-meshroom.md) | Meshroom wrapper + reference runtimes |
-| [repo-conventions.md](MEMORY/repo-conventions.md) | Doc rule, repo layout, legacy code, ID/naming and commit conventions |
-| [cluster-slurm.md](MEMORY/cluster-slurm.md) | SLURM job scripts for HiPerGator + PACE ICE, partitions/accounts, GPU switch, timing CSV, batch-env gotchas |
-| [augenblick-package.md](MEMORY/augenblick-package.md) | The `src/augenblick` package: ABCs, registry, config bridge, CLI, adding a backend |
+| [pipeline-masking.md](MEMORY/pipeline-masking.md) | `mask`: mask contract, flags, cost |
+| [pipeline-sfm.md](MEMORY/pipeline-sfm.md) | Data prep, `sfm` flags, and the COLMAP, GLOMAP, turntable and hull methods |
+| [pipeline-reconstruction.md](MEMORY/pipeline-reconstruction.md) | `recon`: flags, requirements and mesh path of each backend |
+| [pipeline-evaluation.md](MEMORY/pipeline-evaluation.md) | Held-out split, masked NVS metrics, mesh scoring, registration |
+| [pipeline-scale.md](MEMORY/pipeline-scale.md) | Metric scale from printed scale bars |
 
-`.claude/PLANS/` holds implementation specs for landed refactors — the reasoning and constraints
-behind a change, kept as a record of *why* the tree looks as it does. They are historical: where
-a plan and the code disagree, the code wins. See [repo-conventions.md](MEMORY/repo-conventions.md).
+**Methods**
+
+| Family | Files |
+|------|----------|
+| Masking | [sam3](MEMORY/backend-sam3.md) |
+| SfM | [vggt](MEMORY/backend-vggt.md), [dvlt](MEMORY/backend-dvlt.md) |
+| Reconstruction | [sugar](MEMORY/backend-sugar.md), [2dgs](MEMORY/backend-2dgs.md), [pgsr](MEMORY/backend-pgsr.md), [gw](MEMORY/backend-gaussian-wrapping.md), [geosvr](MEMORY/backend-geosvr.md), [milo](MEMORY/backend-milo.md), [neus2](MEMORY/backend-neus2.md), [meshroom](MEMORY/baseline-meshroom.md) |
+
+**Cross-cutting topics**
+
+| File | Contents |
+|------|----------|
+| [scene-format.md](MEMORY/scene-format.md) | COLMAP scene layout, mask naming, which init cloud each backend reads |
+| [augenblick-package.md](MEMORY/augenblick-package.md) | `src/augenblick`: ABCs, registry, config bridge, exit codes, adding a method |
+| [environment-and-gpu.md](MEMORY/environment-and-gpu.md) | Install scripts, dependency pins, prebuilt envs, submodules, GPU faults |
+| [cluster-slurm.md](MEMORY/cluster-slurm.md) | SLURM jobs for HiPerGator and PACE ICE |
+| [data-morphosource.md](MEMORY/data-morphosource.md) | MorphoSource downloader and API gotchas |
+| [repo-conventions.md](MEMORY/repo-conventions.md) | `PLANS/`, comment style, repo layout, commits |
 
 ## Project overview
 
-**Augenblick** is a two-stage photogrammetry pipeline producing 3D meshes from multi-view
-images: an SfM initialiser feeds a Gaussian- or sparse-voxel-based surface reconstructor. The research
-question is how different SfM initialisations interact with each mesh extractor.
+**Augenblick** is a two-stage photogrammetry pipeline that makes 3D meshes from multi-view images. An
+SfM initialiser feeds a surface reconstructor (Gaussian, sparse-voxel or SDF). The research question
+is how different SfM initialisations interact with each mesh extractor.
 
 | Stage | Options |
 |-------|---------|
-| Data acquisition | `scripts/download_morphosource_project.py` (MorphoSource project 000381689) |
+| Data acquisition | `scripts/download_morphosource_project.py` (a small sample by default) |
 | Data preparation | `pipeline/preparation/prepare_uf_dataset.py` |
-| Masking | `augenblick mask {rembg,threshold,sam3}` — produces `masks/` from a flat images folder |
-| SfM | `augenblick sfm {vggt,dvlt,colmap,turntable,hull}` (VGGT takes `--use_ba`) |
-| Reconstruction | `augenblick recon {sugar,2dgs,pgsr,gw,geosvr,milo,neus2}` |
-| Baselines | Meshroom (`baseline/benchmark_meshroom.py`; `--from_sfm` reuses a COLMAP scene), RealityScan (external) |
-| Evaluation | `python -m augenblick.eval.{nvs,mesh,scale}` — not on the `augenblick` CLI |
+| Masking | `augenblick mask {rembg,threshold,sam3}` |
+| SfM | `augenblick sfm {vggt,dvlt,colmap,glomap,turntable,hull}` |
+| Reconstruction | `augenblick recon {sugar,2dgs,pgsr,gw,geosvr,milo,neus2,meshroom}` |
+| Baselines | Meshroom (`baseline/benchmark_meshroom.py`, `--from_sfm` reuses a COLMAP scene), RealityScan (external) |
+| Evaluation | `python -m augenblick.eval.{nvs,mesh,scale}` |
+| Benchmark sweeps | Snakemake `workflow/` and `python -m augenblick.bench` (`docs/benchmark-trees.md`) |
 
-Everything between the stages is a COLMAP scene: `images/` + optional `masks/` + `sparse/0/`.
+The stages exchange a COLMAP scene: `images/` + optional `masks/` + `sparse/0/`.
 
 ## Quick start
 
 ```bash
 conda create --name augenblick python=3.10 && conda activate augenblick
 git submodule update --init --recursive
-bash scripts/auto_setup.sh                  # detects GPU, dispatches to setup_<gpu>.sh
-pip install -e . --no-deps --no-build-isolation   # the CLI (setup's last stage does it too); flags are mandatory
+bash scripts/auto_setup.sh                        # detects the GPU, runs setup_<gpu>.sh
+pip install -e . --no-deps --no-build-isolation   # the CLI (setup's last stage also does it)
 
 augenblick mask rembg --images <images> --output <scene>   # only if the scene has no masks/
 augenblick sfm vggt --scene <scene> --output <sfm> --use_ba
 augenblick recon 2dgs --scene <sfm> --output <out>
 ```
 
-There is **no `environment.yml`** — `scripts/auto_setup.sh` (or the manual pip sequence in
-README) is the install path. Details and knobs (`BACKENDS`, `SKIP_TETRA`, `NUMPY_GENERATION`,
-stale `build/` dirs): [environment-and-gpu.md](MEMORY/environment-and-gpu.md).
+There is **no `environment.yml`**.
 
 ## Gotchas worth knowing before you type
 
-- `augenblick mask` takes **`--images`** (a flat folder), not `--scene`: it produces a scene
-  rather than consuming one. `sfm`/`recon` still take `--scene`. See pipeline-masking.md.
-- `augenblick sfm turntable` and `sfm hull` refine an **existing** COLMAP scene; they are
-  post-SfM steps, not standalone SfM. The `SceneRefiner` base class enforces this; `hull` also
-  needs `masks/`. Its init cloud (`sparse/0/points3D.ply`) reaches every backend but GeoSVR,
-  which reads `points3D.bin`.
-- On HPG only `GPU=rtx6000` (`augenblick_rtx_pro_6000`) carries SAM 3, DVLT and GeoSVR; the
-  B200 env predates them. See environment-and-gpu.md.
-- The `augenblick` CLI comes from `pip install -e . --no-deps --no-build-isolation` and must be
-  installed into **each** per-GPU conda env — the SLURM jobs call the bare console script.
-- A new job on **either** cluster sources `common.sh` (torch) or `meshroom_common.sh`
-  (AliceVision); both then source `scene_common.sh`, which is what every job shares and no job
-  sources directly. See [cluster-slurm.md](MEMORY/cluster-slurm.md).
-- COLMAP wants masks named `<image_name>.png` (`foo.jpg.png`); the pycolmap scripts build a
-  `masks_colmap/` symlink dir for this.
-- Per-backend quirks (GW's no-`cwd` + passthrough, PGSR's `sparse/0/` flattening, SuGaR's
-  `--flag True` string booleans) are now class properties — see
-  [augenblick-package.md](MEMORY/augenblick-package.md).
-- Evaluation is **not** on the `augenblick` CLI: the stage subparsers come from the registries,
-  so scoring runs as `python -m augenblick.eval.{nvs,mesh,scale}`. `recon --eval` holds views
-  out and scores them inline; `sugar` has no `--eval`. See pipeline-evaluation.md.
-- `eval.mesh --rigid` on an unscaled COLMAP mesh scores **F = 0.000** at every tolerance — the
-  gauge is ~0.15-0.20x a millimetre reference. Recover scale first (pipeline-scale.md) or drop
-  `--rigid` and make no metric-scale claim.
-- `python -m augenblick.eval.scale` exits 0 **only** when the scale passes its acceptance gates,
-  and writes no metric mesh otherwise.
-- COLMAP IDs are 1-indexed — `+1` offset from VGGT batch indices.
-- numpy/scipy/scikit-* versions live in `constraints/numpy{1,2}.txt`, not `requirements.txt`.
-  The generation must match the GPU's torch wheel, or imports break at runtime, not install.
-- `download_morphosource_project.py` defaults to a **seeded 3-specimen sample** (~3.2 GB), not
-  the whole 869 GB project; `--dry-run` costs nothing and needs no API key.
-- All third-party backends live under `src/libs/` (`2dgs`, `pgsr`, `sugar`,
-  `gaussian_wrapping`, `geosvr`, `milo`, `neus2`, `vggt`, `dvlt`, `light_glue`, `pytorch3d`, `sam3`). First-party code is
-  `src/augenblick/` (the package), `pipeline/preparation/`, and `src/utils/`.
-- `src/libs/{sam3,dvlt,geosvr,milo,neus2}` carry marked `LOCAL PATCH (augenblick)` edits (sam3 and dvlt
-  are also trimmed to inference; neus2 also adds its own stage scripts) — never sync them wholesale from upstream; re-apply the patches
-  listed in pipeline-masking.md, backend-dvlt.md, backend-geosvr.md, backend-milo.md, backend-neus2.md. Do not delete sam3's
-  `perflib/fa3.py`, lazily imported on Hopper.
-- `augenblick mask sam3` is GPU-only and needs a checkpoint from the **gated** HF repo
-  `facebook/sam3`; it takes a text `--prompt` (default `skeleton`).
-- Only `src/libs/light_glue`, `src/libs/pytorch3d`, and `src/libs/gaussian_wrapping/submodules/Depth-Anything-V2`
-  are git submodules — `src/libs/sugar` and the other backends are vendored in-tree.
+- `augenblick mask` takes **`--images`** (a flat folder). `sfm` and `recon` take `--scene`.
+- `sfm turntable` and `sfm hull` refine an **existing** COLMAP scene. `hull` also needs `masks/`, and only
+  some backends read its init cloud (scene-format.md).
+- Evaluation is **not** on the `augenblick` CLI, but `recon --eval` holds views out and scores them inline.
+- `eval.mesh --rigid` is valid only on a mesh with metric scale. Run `eval.scale` first.
+- `eval.scale` checks its result only with `--check`. Without it, exit 0 does not mean "accepted".
+- Install the `augenblick` CLI into **each** per-GPU conda env, always with both `pip` flags above.
+- On HPG use `GPU=rtx6000`. The `b200` env lacks several methods (environment-and-gpu.md).
+- Pin numpy/scipy/scikit-* in `constraints/`, not `requirements.txt`.
+- Never sync a `src/libs/` tree wholesale from upstream. Most carry local edits, usually marked
+  `LOCAL PATCH (augenblick)`. Re-apply the patches that the backend file and
+  pipeline-reconstruction.md list.
