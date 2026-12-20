@@ -371,6 +371,29 @@ The Augenblick code is under [CC BY-NC 4.0](LICENSE.txt). Third-party code in `s
   year    = {2026}
 }
 
+@misc{pan2026loopmap,
+  title         = {Structure-from-Motion by Looping a Feedforward Transformer},
+  author        = {Pan, Linfei and Rota Bul{\`o}, Samuel and Keetha, Nikhil and Zauss, Duncan and Zhang, Yuchen and Lopez-Antequera, Manuel and Hedman, Peter and Kontschieder, Peter and Sch{\"o}nberger, Johannes},
+  year          = {2026},
+  eprint        = {2612.10865},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CV}
+}
+
+@inproceedings{pan2026gluemap,
+    author={Pan, Linfei and Sch\"{o}nberger, Johannes Lutz and Pollefeys, Marc},
+    title={Global Structure-from-Motion Meets Feedforward Reconstruction},
+    booktitle={Conference on Computer Vision and Pattern Recognition (CVPR)},
+    year={2026},
+}
+
+@inproceedings{leroy2025blast3r,
+  title={BLASt3R: Bundle Adjustment of Any Image Set with Multi-View Matching and Monocular Priors},
+  author={Leroy, Vincent and Weinzaepfel, Philippe and Zust, Lojze and Cabon, Yohann and Revaud, Jerome},
+  booktitle={European Conference on Computer Vision (ECCV)},
+  year={2026}
+}
+
 @misc{carion2025sam3segmentconcepts,
       title={SAM 3: Segment Anything with Concepts},
       author={Nicolas Carion and Laura Gustafson and Yuan-Ting Hu and Shoubhik Debnath and Ronghang Hu and Didac Suris and Chaitanya Ryali and Kalyan Vasudev Alwala and Haitham Khedr and Andrew Huang and Jie Lei and Tengyu Ma and Baishan Guo and Arpit Kalla and Markus Marks and Joseph Greer and Meng Wang and Peize Sun and Roman Rädle and Triantafyllos Afouras and Effrosyni Mavroudi and Katherine Xu and Tsung-Han Wu and Yu Zhou and Liliane Momeni and Rishi Hazra and Shuangrui Ding and Sagar Vaze and Francois Porcher and Feng Li and Siyuan Li and Aishwarya Kamath and Ho Kei Cheng and Piotr Dollár and Nikhila Ravi and Kate Saenko and Pengchuan Zhang and Christoph Feichtenhofer},
