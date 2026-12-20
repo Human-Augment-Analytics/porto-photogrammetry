@@ -1,124 +1,72 @@
 # Masking stage (`augenblick mask`)
 
-Produces a scene's `masks/` from a flat folder of photographs, upstream of SfM. It is the
-one stage that **produces** masks; `sfm` and `recon` **consume** them.
+The only stage that produces `masks/`. It runs before SfM.
 
 ```bash
 augenblick mask rembg --images data/neurips/prepared/<scene>/images \
                       --output data/neurips/prepared/<scene>_masked
 ```
 
-Writes `<output>/images/` (a symlink to the resolved input) + `<output>/masks/` — a
-COLMAP-shaped scene ready for `augenblick sfm vggt --use_ba --use_masks --scene <output>`.
+It writes `<output>/images/` (a symlink to the input) + `<output>/masks/`, ready for
+`augenblick sfm vggt --use_ba --use_masks --scene <output>`.
 
-## Input contract — the difference from sfm/recon
+9 of 47 neurips scenes ship no masks, all with ≥432 images. Without them, masked BA is impossible and
+`eval.nvs` scores a scene against the black surround.
 
-`mask` takes `--images` (a flat directory of `.jpg/.JPG/.jpeg`), **not** `--scene`. Nothing
-else is read or expected: no sibling `masks/`, `sparse/0/`, or `split.json`. The input
-directory is never mutated. This is expressed in the code by an input mixin on `Method`:
-`ImagesInputMixin` for `mask`, `SceneInputMixin` for `sfm`/`recon` (see augenblick-package.md).
+## Contracts
 
-## Mask contract (shared with all consumers)
+**Input:** `.jpg/.JPG/.jpeg/.JPEG` files with unique stems. The stage reads nothing else and never changes the
+input directory.
 
-A mask is a PNG named `<image stem>.png`, mode `L`, values `{0, 255}`, **dimensions equal to
-the source image**, `> 127 = foreground`. Wrong dimensions misalign *silently* (hull indexes
-`mask[vi, ui]`; eval/nvs resizes NEAREST), so the dims-equal-source rule is load-bearing.
+**Mask:** a PNG named `<image stem>.png`, mode `L`, values `{0, 255}`, `> 127` = foreground, **with the
+source image's dimensions**. Wrong dimensions misalign *silently* (hull indexes `mask[vi, ui]`, `eval.nvs`
+resizes NEAREST).
 
-A missing mask means "skip this view" to every consumer — so a mask that fails the
-foreground-fraction bounds is **not written** (writing an all-foreground mask would silently
-disable masking while looking successful).
+**Missing mask:** most consumers of optional masks treat the view as unmasked or skip it. The backends that
+need every mask are in [pipeline-reconstruction.md](pipeline-reconstruction.md#requirements-and-mesh-paths). A
+mask outside the foreground bounds is therefore **not written**. An all-foreground mask would disable masking
+while looking successful.
+
+## Shared flags
+
+- `--only_missing` (underscore): skips images that already have a mask, without checking its settings or
+  contents. When you change settings, use a new output directory or omit the flag.
+- `--min_foreground` (0.005) / `--max_foreground` (0.95): reject bounds.
+- `--keep_largest`, `--fill_holes`: postprocessing, both off by default, so holes are preserved.
+- `--batch_log_every` (25): progress interval.
+
+A failed image is logged and the run continues, but the final exit code reports it. The CLI refuses a
+symlinked `masks/`.
 
 ## Methods
 
-- **`rembg`** (default): learned U²-Net / IS-Net / BiRefNet matting via rembg's ONNX runtime.
-  GPU when `onnxruntime-gpu` loads its CUDA provider, CPU otherwise (4.0x slower — measured
-  2.35 s/mask GPU vs 9.40 s/mask CPU, isnet-general-use, L40S, 663 images). Downloads
-  its model to `~/.u2net/` on first use — warm it on the login node.
-  Key flags: `--model` (default `isnet-general-use`), `--alpha_threshold` (default 127),
+- **`rembg`**: learned matting (U²-Net / IS-Net / BiRefNet) on ONNX Runtime. On CPU it is 4.0x slower (2.35
+  vs 9.40 s/mask, isnet-general-use, L40S, 663 images). The model downloads to `~/.u2net/` on first use.
+  Compute nodes on both clusters can download it. Flags: `--model` (`isnet-general-use`), `--alpha_threshold` (127),
   `--providers`.
-- **`threshold`**: classical Otsu / GrabCut, CPU-only, no new dependency (cv2/skimage/scipy,
-  all already pinned). Key flags: `--mode {otsu,grabcut}`, `--polarity {auto,dark-background,
-  light-background}` (auto picks per image via border-vs-centre luminance), `--downscale`.
-- **`sam3`**: concept-prompted instance segmentation (SAM 3, Meta), GPU-only. A **text prompt**
-  selects what to segment, discriminating where a matting model cannot — `skeleton` isolates a
-  specimen and leaves scale bars out. Key flags: `--prompt` (default `skeleton`),
-  `--score_threshold` (0.3), `--max_detections` (0 = all above threshold), `--checkpoint_path`,
-  `--device`. The checkpoint revision is pinned; `--checkpoint_revision` selects another
-  revision, and `--checkpoint_path` selects local weights.
+- **`threshold`**: Otsu or GrabCut, CPU-only. Flags: `--mode {otsu,grabcut}`,
+  `--polarity {auto,dark-background,light-background}` (auto compares border and centre luminance per
+  image), `--downscale` (4), `--blur_px`, `--grabcut_iters`, `--border_px`.
+- **`sam3`**: text-prompted instance segmentation, GPU-only, with a gated checkpoint
+  ([backend-sam3.md](backend-sam3.md)). Flags: `--prompt` (`skeleton`), `--score_threshold` (0.3),
+  `--max_detections` (0 = all above threshold), `--checkpoint_path` (local weights),
+  `--checkpoint_revision`, `--device`.
 
-  Detections surviving the threshold are **unioned**, not argmaxed: a specimen routinely returns
-  as several instances (cranium, mandible), and taking only the top score would drop the rest.
+## Cost
 
-### `sam3` traps
-
-- **bfloat16 autocast is mandatory and undocumented.** Without
-  `torch.autocast(device_type, dtype=torch.bfloat16)` every image dies with `mat1 and mat2 must
-  have the same dtype`. Upstream shows this only in `sam3/scripts/*.py`, not the README or the
-  processor docstring.
-- **Cast `scores` off bfloat16 before `.numpy()`**, or numpy raises `Got unsupported ScalarType
-  BFloat16`. The fix for the previous trap exposes this one. `masks` is bool and needs no cast.
-- **`mask_for` trusts the vendored output shape.** `_forward_grounding` returns bool `[N, 1, H, W]` masks at source dims, and `mask_for` just takes `[:, 0]` with no defensive normalisation. An upstream sync that changes this shows up as per-image failures (an `IndexError`, or the base shape check rejecting every mask), not as bad masks.
-- **`build_sam3_image_model(device="cpu")` does not work** — `position_encoding.py` and
-  `decoder.py` hardcode `device="cuda"`. Fetch the checkpoint with `hf download` or inside the
-  job; never build the model on a login node.
-- The checkpoint comes from the **gated** HF repo `facebook/sam3` (needs `hf auth login`).
-  Downloading on a PACE login node gets OOM-killed by the cgroup cap; fetch it in a batch job.
-  `.incomplete` blobs make `du` report progress while `snapshots/` is still empty, so size is
-  not a completion check.
-
-`src/libs/sam3` is a **trimmed vendored copy**: upstream tracking, video, training and eval
-paths removed (284 files/11 MB → 31 `.py`/1.9 MB), leaving `sam3/{model,perflib,sam,assets}`.
-Local deviations are marked `LOCAL PATCH (augenblick)` — chiefly a `pkg_resources` shim onto
-`importlib.resources` (setuptools ≥ 81 dropped it) and two training-only branches raising
-`NotImplementedError`. `perflib/fa3.py` looks unused statically but is lazily imported on
-Hopper and must stay. Full prune list: `.claude/PLANS/sam3-masking-method.md`.
-
-Shared flags (all methods): `--only_missing` (underscore, not `--only-missing`; skips images
-that already have a mask), `--min_foreground`/`--max_foreground` (reject bounds),
-`--keep_largest`, `--fill_holes`, `--batch_log_every` (progress line from `MaskMethod.run`).
-
-Holes are preserved by default; `--fill_holes` fills interior openings explicitly.
-`--only_missing` skips existing masks without validating their settings or contents.
-Use a separate output directory when changing settings, or omit the flag to regenerate.
-Individual failures are logged and processing continues; the CLI exits nonzero if any
-image fails. Image stems must be unique, and generation refuses a symlinked `masks/`.
-
-## Postprocessing cost
-
-`rembg` infers at 1024² but returns a mask at **source resolution**, which `run()` passes
-straight to `postprocess_mask` — so `keep_largest`/`fill_holes` do morphology on 26 MP, not
-1 MP. Costs on 6240×4160 images (L40S, 4370 images); filling and component filtering
-only apply when explicitly enabled:
+`rembg` infers at 1024² but returns a mask at **source resolution**, so postprocessing runs on 26 MP.
+Measured on 6240×4160 images (L40S, 4370 images):
 
 | Stage | ~Time | Device |
 |-------|-------|--------|
-| `binary_fill_holes` | 1.70 s | CPU |
+| `binary_fill_holes` (`--fill_holes`) | 1.70 s | CPU |
 | decode 26 MP JPEG → RGB | 0.57 s | CPU |
 | `write_mask` (`optimize=True`) | 0.32 s | CPU |
-| `ndimage.label` (`keep_largest`, off by default) | 0.23 s | CPU |
+| `ndimage.label` (`--keep_largest`) | 0.23 s | CPU |
 | U²-Net inference | ~0.1–0.2 s | GPU |
 
-With filling enabled, the GPU is mostly idle and masking is CPU-bound: more
-`--cpus-per-task` helps, a bigger card does not. Postprocessing at model resolution and upscaling after would cut ~3-4x, but
-shifts mask boundaries (low-res hole-filling can miss thin structures) — a behaviour change to
-validate visually, not a free win. Verified against base.py and a timed 10-scene neurips run.
-
-`sam3` is the exception at **1.60 s/image** on an L40S (432 images, 6240×4160) — faster
-end-to-end than `rembg` despite the far larger model, because it does no `binary_fill_holes`.
-
-## Why the stage exists
-
-9 of 47 neurips scenes ship no masks, all ≥432 images. Masked BA needs masks; `sfm hull`
-raises without `masks/`; `eval/nvs` scores unmasked scenes against the black surround. One
-stage unblocks all three.
-
-## SLURM
-
-Runs against the per-GPU `augenblick_*` env like every other stage — `rembg` and
-`onnxruntime-gpu` are ordinary `requirements.txt` entries, so there is no separate masking env.
-A masking job should still guard against silent CPU fallback, since ORT reports the CUDA
-provider as available even when it cannot load it. See cluster-slurm.md and environment-and-gpu.md.
-
-Both clusters' `mask.sbatch` take `MASK_METHOD=rembg|threshold|sam3`. For `sam3` it preflights
-CUDA, because the method cannot fall back to CPU. That preflight is now optional:
-`augenblick mask sam3` itself exits 2 from `prepare()` when there is no CUDA device, or when the checkpoint is gated or missing from an offline cache (`GatedRepoError`, `LocalEntryNotFoundError`). The checkpoint lands in `$HF_HOME`, which `common.sh` exports for every job (see cluster-slurm.md).
+- With filling on, masking is CPU-bound. More `--cpus-per-task` helps, a bigger card does not.
+- Postprocessing at model resolution would cut ~3-4x but moves mask boundaries. Validate it visually first.
+- `sam3` takes **1.60 s/image** (L40S, 432 images, 6240×4160). It beat `rembg` end to end because it ran no
+  `binary_fill_holes`.
+- Guard `rembg` jobs against silent CPU fallback ([environment-and-gpu.md](environment-and-gpu.md)).

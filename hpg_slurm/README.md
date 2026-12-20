@@ -47,12 +47,13 @@ SFM_TAG=vggt-p50 sbatch hpg_slurm/vggt_sfm.sbatch --conf_perc_thresh 50
 BACKEND=2dgs SFM=vggt-p50 sbatch hpg_slurm/recon.sbatch
 ```
 
-`dvlt_sfm.sbatch` runs only with `GPU=rtx6000`: the B200 env does not carry DVLT.
+`dvlt_sfm.sbatch` runs only with `GPU=rtx6000`. The B200 env carries DVLT since its rebuild on
+2026-12-05, but the job still refuses any other `GPU`.
 `gluemap_sfm.sbatch` is the reverse: GLUEMAP is built only into `augenblick_b200`, so the job
 sets `GPU=b200` itself and asks for `hpg-b200`; any other env exits 2 with `GLUEMAP_UNAVAILABLE`.
 `blast3r_sfm.sbatch` works the same way (BLASt3R's CUDA extensions are built only into
 `augenblick_b200`); any other env exits 2 with `BLAST3R_UNAVAILABLE`.
-Downstream recon on the B200 env is `BACKEND=gw`.
+The B200 env carries every `recon.sbatch` backend except `neus2`.
 
 `mask.sbatch` produces the silhouettes the hull and masked-COLMAP paths need, writing a
 scene-shaped `images/` + `masks/` pair the SfM jobs consume directly. Output goes to
@@ -83,7 +84,7 @@ For anything not covered, copy `template.sbatch` and edit its command block.
 | `mask.sbatch` | `MASK_METHOD=rembg\|threshold\|sam3`; consumes `<scene>/images`, emits a scene |
 | `vggt_sfm.sbatch` | VGGT -> COLMAP, one array task per scene |
 | `vggt_ba_sfm.sbatch` | Same with `--use_ba`; writes `<scene>/vggt_ba` |
-| `dvlt_sfm.sbatch` | DVLT -> COLMAP (feed-forward, no BA), one array task per scene; RTX env only |
+| `dvlt_sfm.sbatch` | DVLT -> COLMAP (feed-forward, no BA), one array task per scene; `GPU=rtx6000` only |
 | `gluemap_sfm.sbatch` | GLUEMAP (vggt backbone) -> COLMAP, one array task per scene; B200 env only |
 | `blast3r_sfm.sbatch` | BLASt3R (one GPU bundle adjustment) -> COLMAP, one array task per scene; B200 env only |
 | `loopmap_sfm.sbatch` | LoopMap (feed-forward, no BA) -> COLMAP, one array task per scene; B200 by default |
