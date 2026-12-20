@@ -6,7 +6,7 @@ from pathlib import Path
 
 TREE = Path(config["tree"]).resolve()
 CONF = json.loads((TREE / "config.json").read_text())
-REPO = Path(CONF["repo"])
+REPO = Path(config.get("repo", CONF["repo"]))  # --config repo= runs another checkout
 PYTHON = config.get("python", "python")
 # Use the console script from the configured Python environment.
 AUGENBLICK = (str(Path(PYTHON).parent / "augenblick")

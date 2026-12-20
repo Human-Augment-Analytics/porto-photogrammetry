@@ -113,6 +113,13 @@ class FrameMap:
         return [K[0][0] / self.sx, K[1][1] / self.sy,
                 (K[0][2] + self.off_x) / self.sx, (K[1][2] + self.off_y) / self.sy]
 
+    @property
+    def network_frame(self) -> tuple:
+        """What the network sees: resized size, crop size and offsets. Image sizes agreeing on
+        it are one camera at different resolutions."""
+        return (round(self.width * self.sx), round(self.height * self.sy),
+                self.net_width, self.net_height, self.off_x, self.off_y)
+
 
 def frame_map(width: int, height: int, size: int) -> FrameMap:
     """The FrameMap BLASt3R's own preprocessing implies for one image size.
@@ -175,9 +182,12 @@ def reprojection_inliers(K, cam_from_world, tracks, points, max_error: float):
     return inliers, np.concatenate(errors) if errors else np.zeros(0)
 
 
-def build_reconstruction(names: list[str], K, cam_from_world, tracks, points, fmap: FrameMap,
-                         max_reproj_error: float, shared_camera: bool):
+def build_reconstruction(names: list[str], K, cam_from_world, tracks, points,
+                         fmaps: list[FrameMap], max_reproj_error: float, shared_camera: bool):
     """A COLMAP model of BLASt3R's output, with cameras and 2D points in the original frame.
+
+    fmaps holds one FrameMap per image. With shared_camera, each image size gets one camera,
+    all mapped from the same network intrinsics.
 
     Observations failing reprojection_inliers are dropped, then tracks left with fewer than
     two views. Every image is registered, including any left with no observation; callers
@@ -198,13 +208,16 @@ def build_reconstruction(names: list[str], K, cam_from_world, tracks, points, fm
              "median_reproj_net_px": float(np.median(errors)) if len(errors) else math.nan}
 
     reconstruction = pycolmap.Reconstruction()
-    camera = None
+    cameras = {}
     point_ids, image_ids, point2d_idx = [], [], []
-    for n, name in enumerate(names):
-        if camera is None or not shared_camera:
+    for n, (name, fmap) in enumerate(zip(names, fmaps, strict=True)):
+        key = (fmap.width, fmap.height) if shared_camera else n
+        camera = cameras.get(key)
+        if camera is None:
             camera = pycolmap.Camera(model="PINHOLE", width=fmap.width, height=fmap.height,
                                      params=fmap.intrinsics(K[n]), camera_id=n + 1)
             reconstruction.add_camera_with_trivial_rig(camera)
+            cameras[key] = camera
         rows = np.flatnonzero(inliers[:, n])
         xy = fmap.to_original(tracks[rows, n])
         image = pycolmap.Image(image_id=n + 1, name=name, camera_id=camera.camera_id)
@@ -295,8 +308,9 @@ class Blast3rSfM(SfMMethod):
                 sizes.setdefault(image.size, path.name)
                 if image.getexif().get(EXIF_ORIENTATION, 1) != 1:
                     rotated.append(path.name)
-        if len(sizes) > 1:
-            raise SceneError(f"BLASt3R needs one image size per scene; found "
+        if len(sizes) > 1 and len({frame_map(*s, c.size).network_frame for s in sizes}) > 1:
+            raise SceneError(f"BLASt3R needs images that share one network frame (the same aspect "
+                             f"ratio); found "
                              f"{', '.join(f'{w}x{h} ({n})' for (w, h), n in sizes.items())}")
         if rotated:
             raise SceneError(f"{len(rotated)} image(s) carry an EXIF orientation other than 1, "
@@ -396,7 +410,7 @@ class Blast3rSfM(SfMMethod):
         finally:
             if subset is not None:
                 shutil.rmtree(subset, ignore_errors=True)
-        names, views, tracks, points, fmap, summary = result
+        names, views, tracks, points, fmaps, summary = result
 
         with timer.stage("COLMAP model"):
             import numpy as np
@@ -405,7 +419,7 @@ class Blast3rSfM(SfMMethod):
             cam_from_world = np.stack([np.linalg.inv(np.asarray(v["cam2w"], dtype=float))[:3]
                                        for v in views])
             reconstruction, stats = build_reconstruction(
-                names, K, cam_from_world, tracks.astype(float), points.astype(float), fmap,
+                names, K, cam_from_world, tracks.astype(float), points.astype(float), fmaps,
                 c.max_reproj_error, shared_camera=c.mono_cam)
             logger.info(f"[blast3r] tracks {stats['tracks_kept']}/{stats['tracks_in']} kept, "
                         f"observations {stats['obs_kept']}/{stats['obs_in']}; median "
@@ -437,8 +451,8 @@ class Blast3rSfM(SfMMethod):
         """Load the models and run BLASt3R on every image in images_dir.
 
         Returns:
-            (names, views, tracks (P, N, 2), points (P, 3), FrameMap, timing summary), all
-            network-frame numpy arrays in BLASt3R's view order.
+            (names, views, tracks (P, N, 2), points (P, 3), one FrameMap per image, timing
+            summary), all network-frame numpy arrays in BLASt3R's view order.
         """
         import numpy as np
         import torch
@@ -455,20 +469,26 @@ class Blast3rSfM(SfMMethod):
         views = next(iter(load_dataset(str(images_dir), size=c.size, force_ar=None,
                                        name=images_dir.name)))
         names = [Path(instance).name for instance in views["instance"]]
-        with Image.open(images_dir / names[0]) as first:
-            fmap = frame_map(*first.size, c.size)
+        sizes = []
+        for name in names:
+            with Image.open(images_dir / name) as image:
+                sizes.append(image.size)
+        by_size = {size: frame_map(*size, c.size) for size in dict.fromkeys(sizes)}
+        fmaps = [by_size[size] for size in sizes]
+        fmap = fmaps[0]                      # validate() guarantees one shared network frame
         net_h, net_w = (int(v) for v in views["true_shape"][0])
         if (net_w, net_h) != (fmap.net_width, fmap.net_height):
             raise SceneError(f"BLAST3R_FAIL: network frame {net_w}x{net_h} disagrees with the "
                              f"expected {fmap.net_width}x{fmap.net_height}")
-        logger.info(f"[blast3r] {len(names)} images {fmap.width}x{fmap.height} -> network "
-                    f"{net_w}x{net_h} (sx {fmap.sx:.6f}, sy {fmap.sy:.6f}, offset "
-                    f"{fmap.off_x:g},{fmap.off_y:g})")
+        for (width, height), m in by_size.items():
+            logger.info(f"[blast3r] {sizes.count((width, height))} images {width}x{height} -> "
+                        f"network {net_w}x{net_h} (sx {m.sx:.6f}, sy {m.sy:.6f}, offset "
+                        f"{m.off_x:g},{m.off_y:g})")
 
         net_masks = None
         if c.use_masks:
-            net_masks = [torch.from_numpy(network_mask(masks[Path(name).stem], fmap))
-                         for name in names]
+            net_masks = [torch.from_numpy(network_mask(masks[Path(name).stem], m))
+                         for name, m in zip(names, fmaps)]
             cover = [float(m.float().mean()) for m in net_masks]
             logger.info(f"[blast3r] matcher background value {c.mask_fill:g}")
             logger.info(f"[blast3r] masks cover min/median/max {min(cover):.1%}/"
@@ -493,7 +513,7 @@ class Blast3rSfM(SfMMethod):
                     f"{torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
         del depther, matcher
         torch.cuda.empty_cache()
-        return names, out_views, np.asarray(tracks), np.asarray(points), fmap, summary
+        return names, out_views, np.asarray(tracks), np.asarray(points), fmaps, summary
 
     @staticmethod
     def _save_scene(raw: Path, names: list[str], views: list, summary) -> None:

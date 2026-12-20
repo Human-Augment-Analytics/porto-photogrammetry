@@ -105,6 +105,18 @@ def test_similarity_score_does_not_wait_on_scale(tmp_path):
     assert "scales" not in counts and "markers" not in counts
 
 
+def test_repo_can_be_overridden_on_the_command_line(tmp_path):
+    specimen = armed_tree(tmp_path, arms=("colmap",))
+    other = tmp_path / "other_checkout"
+    target = tmp_path / "sfm/colmap" / specimen / "sfm.stamp"
+    default = snakemake_dry(tmp_path, target)
+    override = snakemake_dry(tmp_path, target, "--config", f"tree={tmp_path}", f"repo={other}")
+    assert default.returncode == 0, default.stdout + default.stderr
+    assert override.returncode == 0, override.stdout + override.stderr
+    assert f"--repo {REPO}" in default.stdout
+    assert f"--repo {other}" in override.stdout and f"--repo {REPO}" not in override.stdout
+
+
 def test_sfm_arms_refuse_a_split(tmp_path):
     armed_tree(tmp_path, split="holdout:8")
     result = snakemake_dry(tmp_path)

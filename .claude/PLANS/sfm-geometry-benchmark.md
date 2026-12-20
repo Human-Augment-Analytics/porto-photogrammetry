@@ -10,9 +10,9 @@ to a structured-light reference?
 
 | Factor | Setting |
 |---|---|
-| **Varied: SfM arm** | `colmap`, `glomap`, `vggt`, `vggt_ba` (`vggt --use_ba`), `dvlt` |
+| **Varied: SfM arm** | `colmap`, `glomap`, `vggt`, `vggt_ba` (`vggt --use_ba`), `vggt_ba_masks` (`vggt --use_ba --use_masks`), `dvlt`, `gluemap_masks` (`gluemap --use_masks`), `blast3r_masks` (`blast3r --use_masks --keep_far_kpts`) |
 | Images | `data/photogrammetry/neurips/prepared/<s>/images` (unmasked, 24 MP, ~276 per specimen) |
-| Masks | `prepared/<s>/masks`, used for every arm and for GW |
+| Masks | `prepared/<s>/masks`, used by GW for every arm. In SfM `colmap`, `glomap` and the `*_masks` arms use them; `vggt`, `vggt_ba` and `dvlt` ran without |
 | Reconstructor | `gw`, wrapper defaults (30k iterations, 2 pivots, postprocess on), all views, no split |
 | Reference | `neurips/gt_20261118/<gt>/mesh.obj`: high-poly Artec scans, in mm |
 | Metric scale | Re-estimated **in each arm's own model**, from the cached marker detections and the recipe in `neurips_eval/<s>/scale.json` |
@@ -187,6 +187,7 @@ produce the same DAG and paths as today.
 5. **Split geometry in armed mode** so the shape score doesn't depend on scale:
    - `geometry_similarity` scores the raw `gw/{arm}/{s}/mesh_ours_2pivots_post.ply`.
    - `geometry_rigid` scores `mesh_mm.ply`, and only for accepted scales.
+   - Registration is `eval.mesh`'s own search only; no `--initial-transforms`.
 
    Legacy mode keeps the single `geometry` rule.
 6. **Targets are all arm × specimen pairs**, not filtered by `has_model()`. The profile's
@@ -283,3 +284,23 @@ produce the same DAG and paths as today.
 
 A failed job is not retried. Its output goes in `work/no_retry.txt`; `work/run_full.sh` passes each
 line to `--omit-from`, which also skips everything downstream. The collector reports the failure.
+
+## Later arms: GLUEMAP, BLASt3R, masked VGGT+BA
+
+Added to the same tree, so roster, GT, markers, recipes, GW and scoring are shared.
+
+- **Flags.** Masked only: `gluemap_masks` (`--use_masks`), `blast3r_masks` (`--use_masks
+  --keep_far_kpts`) and `vggt_ba_masks` (`--use_ba --use_masks`). BLASt3R's flags are the ones
+  `backend-blast3r.md` recommends for specimens turned over mid-scan, chosen on `10941_skull` and
+  `1199_mandible`, neither in the roster.
+- **`vggt_ba_masks`** differs from `vggt_ba` only in `--use_masks`, which filters depth confidence
+  and BA query points. VGGT itself still sees the full images, so BA starts from the same poses.
+- **Env.** `conda/augenblick_b200`, the only one carrying both. Its torch, pycolmap and GW rasteriser
+  versions equal those of the env that ran the first five arms.
+- **Pinned code.** `repo` is the worktree `worktrees/porto-photogrammetry-sfm-bench`. GLUEMAP's
+  editable install still points at the main checkout's `src/libs/gluemap`, so that checkout must
+  stay on a branch that has it while `sfm` jobs run.
+- **Mixed image sizes.** `33203_cranium`, `33203_mandible` and `7956_mandible` mix 6240x4160 and
+  2400x1600. The sizes share BLASt3R's network frame, so its wrapper writes one camera per size.
+- **Launch.** `work/run_arms.sh <specimens|all> [-n]` names only these arms' targets; the finished
+  arms are never replanned.

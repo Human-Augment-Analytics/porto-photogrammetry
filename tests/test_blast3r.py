@@ -78,7 +78,7 @@ def synthetic_ring(names, fmap: FrameMap, f: float, n_points=300, seed=0):
     """Cameras on a ring around a ball of points, with exact tracks in the network frame.
 
     Returns the values `_infer` returns: names, views (K, cam2w), tracks (P, N, 2) with NaN
-    off-image, points (P, 3), the FrameMap and a timing summary.
+    off-image, points (P, 3), one FrameMap per image and a timing summary.
     """
     rng = np.random.default_rng(seed)
     unit = rng.normal(size=(n_points, 3))
@@ -99,7 +99,7 @@ def synthetic_ring(names, fmap: FrameMap, f: float, n_points=300, seed=0):
         uv = cam[:, :2] / cam[:, 2:] * f + K[:2, 2]
         inside = (cam[:, 2] > 0) & (uv >= 0).all(1) & (uv < [fmap.net_width, fmap.net_height]).all(1)
         tracks[inside, n] = uv[inside]
-    return list(names), views, tracks, points, fmap, {"total": {"total_time": 1.0}}
+    return list(names), views, tracks, points, [fmap] * len(names), {"total": {"total_time": 1.0}}
 
 
 def stub_infer(monkeypatch, *, seen=None, raises=None, **ring_kwargs):
@@ -140,10 +140,31 @@ def test_suffix_blast3r_skips_is_rejected(scene, installed):
         Blast3rSfM(Blast3rConfig()).validate(scene)
 
 
-def test_mixed_image_sizes_are_rejected(scene, installed):
+def aspect_frame_map(width, height, size):
+    """frame_map without blast3r: resize the long edge to size, crop nothing."""
+    scale = size / max(width, height)
+    net_w, net_h = round(width * scale), round(height * scale)
+    return FrameMap(width, height, net_w, net_h, net_w / width, net_h / height, 0.0, 0.0)
+
+
+def test_mixed_aspect_ratios_are_rejected(scene, installed, monkeypatch):
+    monkeypatch.setattr(b3, "frame_map", aspect_frame_map)
     write_images(scene.root, ["d.jpg"], size=(48, 64))
-    with pytest.raises(SceneError, match="one image size"):
+    with pytest.raises(SceneError, match="one network frame"):
         Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+def test_one_aspect_ratio_at_two_resolutions_is_accepted(scene, installed, monkeypatch):
+    monkeypatch.setattr(b3, "frame_map", aspect_frame_map)
+    write_images(scene.root, ["d.jpg"], size=(128, 96))
+    Blast3rSfM(Blast3rConfig()).validate(scene)
+
+
+@needs_blast3r
+def test_benchmark_image_sizes_share_a_network_frame():
+    full, small = b3.frame_map(6240, 4160, 512), b3.frame_map(2400, 1600, 512)
+    assert full.network_frame == small.network_frame == (512, 341, 512, 336, 0.0, 2.0)
+    assert b3.frame_map(4160, 6240, 512).network_frame != full.network_frame
 
 
 def test_exif_rotated_image_is_rejected(scene, installed):
@@ -265,10 +286,10 @@ def test_frame_map_maps_intrinsics_like_points():
 def test_model_points_reproject_onto_original_frame_points2d():
     pycolmap = pytest.importorskip("pycolmap")
     fmap = FrameMap(6240, 4160, 512, 336, sx=512 / 6240, sy=341 / 4160, off_x=0.0, off_y=2.0)
-    names, views, tracks, points, _, _ = synthetic_ring([f"v{i}.jpg" for i in range(12)], fmap, 400.0)
+    names, views, tracks, points, fmaps, _ = synthetic_ring([f"v{i}.jpg" for i in range(12)], fmap, 400.0)
     K = np.stack([v["K"] for v in views])
     cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
-    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, True)
+    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmaps, 2.0, True)
     assert stats["tracks_kept"] > 250 and stats["median_reproj_net_px"] < 1e-9
     assert len(rec.cameras) == 1
     camera = rec.cameras[1]
@@ -284,8 +305,8 @@ def test_model_points_reproject_onto_original_frame_points2d():
 
 
 def test_reprojection_filter_drops_outliers_behind_and_single_view_tracks():
-    fmap = SMALL_MAP
-    names, views, tracks, points, _, _ = synthetic_ring(["a", "b", "c", "d"], fmap, 60.0, n_points=50)
+    names, views, tracks, points, fmaps, _ = synthetic_ring(["a", "b", "c", "d"], SMALL_MAP, 60.0,
+                                                            n_points=50)
     K = np.stack([v["K"] for v in views])
     cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
     seen = np.flatnonzero(np.isfinite(tracks).all(-1).sum(1) >= 3)
@@ -296,7 +317,7 @@ def test_reprojection_filter_drops_outliers_behind_and_single_view_tracks():
     tracks[p_lone, lone_views[1:]] += 5.0                   # leaves a single inlier
     inliers, _ = b3.reprojection_inliers(K, cfw, tracks, points, 2.0)
     assert not inliers[p_out, views_out[0]] and inliers[p_out, views_out[1]]
-    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, True)
+    rec, stats = b3.build_reconstruction(names, K, cfw, tracks, points, fmaps, 2.0, True)
     assert stats["tracks_kept"] == int((np.isfinite(tracks).all(-1).sum(1) >= 2).sum()) - 1
     behind = points.copy()
     behind[:] = -10 * np.asarray(views[0]["cam2w"])[:3, 2] + views[0]["cam2w"][:3, 3]
@@ -305,11 +326,31 @@ def test_reprojection_filter_drops_outliers_behind_and_single_view_tracks():
 
 
 def test_without_mono_cam_each_image_gets_a_camera():
-    names, views, tracks, points, fmap, _ = synthetic_ring(["a", "b", "c"], SMALL_MAP, 60.0)
+    names, views, tracks, points, fmaps, _ = synthetic_ring(["a", "b", "c"], SMALL_MAP, 60.0)
     K = np.stack([v["K"] for v in views])
     cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
-    rec, _ = b3.build_reconstruction(names, K, cfw, tracks, points, fmap, 2.0, False)
+    rec, _ = b3.build_reconstruction(names, K, cfw, tracks, points, fmaps, 2.0, False)
     assert len(rec.cameras) == 3
+
+
+def test_mixed_resolutions_get_one_camera_per_size_and_still_reproject():
+    pytest.importorskip("pycolmap")
+    full = FrameMap(6240, 4160, 512, 336, sx=512 / 6240, sy=341 / 4160, off_x=0.0, off_y=2.0)
+    small = FrameMap(2400, 1600, 512, 336, sx=512 / 2400, sy=341 / 1600, off_x=0.0, off_y=2.0)
+    names, views, tracks, points, _, _ = synthetic_ring([f"v{i}.jpg" for i in range(9)], full, 400.0)
+    fmaps = [small if i % 3 == 1 else full for i in range(9)]
+    K = np.stack([v["K"] for v in views])
+    cfw = np.stack([np.linalg.inv(v["cam2w"])[:3] for v in views])
+    rec, _ = b3.build_reconstruction(names, K, cfw, tracks, points, fmaps, 2.0, True)
+    assert sorted((c.width, c.height) for c in rec.cameras.values()) == [(2400, 1600), (6240, 4160)]
+    worst = 0.0
+    for image in rec.images.values():
+        camera = rec.cameras[image.camera_id]
+        assert camera.width == fmaps[names.index(image.name)].width
+        for p2d in image.points2D:
+            projected = camera.img_from_cam(image.cam_from_world() * rec.points3D[p2d.point3D_id].xyz)
+            worst = max(worst, float(np.linalg.norm(projected - p2d.xy)))
+    assert worst < 1e-6
 
 
 # --- run ------------------------------------------------------------------------------
@@ -338,8 +379,8 @@ def test_no_surviving_track_is_blast3r_fail(tmp_path, installed, weights, monkey
     scene = write_images(tmp_path / "s", ["a.jpg", "b.jpg"])
 
     def infer(self, images_dir, masks, weights):
-        names, views, tracks, points, fmap, summary = synthetic_ring(["a.jpg", "b.jpg"], SMALL_MAP, 60.0)
-        return names, views, tracks + 50.0, points, fmap, summary
+        names, views, tracks, points, fmaps, summary = synthetic_ring(["a.jpg", "b.jpg"], SMALL_MAP, 60.0)
+        return names, views, tracks + 50.0, points, fmaps, summary
     monkeypatch.setattr(Blast3rSfM, "_infer", infer)
     with pytest.raises(SceneError, match="BLAST3R_FAIL"):
         Blast3rSfM(Blast3rConfig()).run(scene, tmp_path / "out")

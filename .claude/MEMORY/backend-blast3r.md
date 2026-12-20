@@ -67,7 +67,9 @@ retrieval), `naver/blast3r-depth` @ `a28c2f6` (1.3 GB). Never committed.
   `x_orig = (x_net + off) / s` per axis, with `s = round(W·scale)/W`; offsets come from upstream's
   own `resize_and_crop(..., return_transform=True)` on a blank image. So `cy` = 170·4160/341 =
   **2073.9, not 2080**. Pixel centres are +0.5 in both BLASt3R and COLMAP. EXIF orientation ≠ 1,
-  mixed image sizes and a `--size` not divisible by 16 are refused in `validate()`.
+  mixed aspect ratios and a `--size` not divisible by 16 are refused in `validate()`. Sizes that
+  share a network frame are accepted (6240×4160 + 2400×1600 in `33203_*` and `7956_mandible`):
+  `mono_cam` then writes one camera per size, all from the same network intrinsics.
 - **Own model builder**, not VGGT's `batch_np_matrix_to_pycolmap`: VGGT's writer loops in Python
   over frames × tracks (too slow at BLASt3R's track counts) and its depth-sign check fires too
   late. `build_reconstruction` keeps observations with z > 0 and reprojection < `max_reproj_error`

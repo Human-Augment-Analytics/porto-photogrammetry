@@ -21,7 +21,12 @@ ARMS = {
     "glomap": {"method": "glomap", "args": []},
     "vggt": {"method": "vggt", "args": []},
     "vggt_ba": {"method": "vggt", "args": ["--use_ba"]},
+    "vggt_ba_masks": {"method": "vggt", "args": ["--use_ba", "--use_masks"]},
     "dvlt": {"method": "dvlt", "args": []},
+    "gluemap_masks": {"method": "gluemap", "args": ["--use_masks"]},
+    "blast3r_masks": {"method": "blast3r", "args": ["--use_masks", "--keep_far_kpts"]},
+    "loopmap_masks": {"method": "loopmap",
+                      "args": ["--use_masks", "--mask_input", "--mask_fill", "1.0"]},
 }
 
 
