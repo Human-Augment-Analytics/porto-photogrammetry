@@ -1,6 +1,6 @@
 """Compare SfM initialisations on the geometry of the meshes reconstructed from them.
 
-    python src/utils/preprint_artifacts/sfm_benchmark.py \\
+    python src/utils/paper_artifacts/sfm_benchmark.py \\
         --results ../output/fall_26_results/eval_results_20261213
 
 Reads <results>/sfm_geometry.csv, one row per (specimen, SfM arm, backend) run, and

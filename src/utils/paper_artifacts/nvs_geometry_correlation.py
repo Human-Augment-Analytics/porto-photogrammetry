@@ -3,7 +3,7 @@
 For each specimen, asks whether an NVS metric and a geometry metric rank the
 reconstruction methods the same way.
 
-    python src/utils/preprint_artifacts/nvs_geometry_correlation.py \\
+    python src/utils/paper_artifacts/nvs_geometry_correlation.py \\
         --results ../output/fall_26_results/eval_results_20261213
 
 Uses each <specimen>/colmap-<method>/ holding both metric files, except
