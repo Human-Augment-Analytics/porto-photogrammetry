@@ -187,7 +187,9 @@ produce the same DAG and paths as today.
 5. **Split geometry in armed mode** so the shape score doesn't depend on scale:
    - `geometry_similarity` scores the raw `gw/{arm}/{s}/mesh_ours_2pivots_post.ply`.
    - `geometry_rigid` scores `mesh_mm.ply`, and only for accepted scales.
-   - Registration is `eval.mesh`'s own search only; no `--initial-transforms`.
+   - Registration is `eval.mesh`'s own search only (PCA starts plus a dense SO(3) search, selected by
+     capped Chamfer); no `--initial-transforms`. Scores in `eval/gw` come from that search
+     (`work/rescore/`; earlier scores in `backup_pre_dense.tar.gz`).
 
    Legacy mode keeps the single `geometry` rule.
 6. **Targets are all arm × specimen pairs**, not filtered by `has_model()`. The profile's

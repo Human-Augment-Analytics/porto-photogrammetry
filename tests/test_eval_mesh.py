@@ -290,3 +290,42 @@ def test_registration_does_not_depend_on_the_pose_it_is_handed():
 
     assert max(residuals) < 1e-6, (
         "registration depends on the input pose; residuals %s" % residuals)
+
+
+def _cloud_with_debris():
+    """An asymmetric reference, and a posed copy of it with 40% extra surface to one side."""
+    rng = np.random.default_rng(3)
+    base = rng.normal(size=(12_000, 3))
+    base = base / np.linalg.norm(base, axis=1, keepdims=True) * [30.0, 13.0, 9.0]
+    horn = rng.uniform(size=(3_000, 3)) * [8.0, 4.0, 22.0] + [14.0, 2.0, 4.0]
+    reference = np.vstack([base, horn])
+    slab = rng.uniform(size=(10_000, 3)) * [12.0, 70.0, 2.0] + [-26.0, -8.0, -16.0]
+    rotation = rotation_from_axis_angle([0.4, -0.8, 0.5], 1.9)
+    ours = (rotation @ np.vstack([reference, slab]).T).T * 0.04 + np.array([1.0, 2.0, -0.5])
+    return ours, reference, len(reference)
+
+
+@pytest.mark.parametrize("rigid", [False, True])
+def test_extra_surface_does_not_defeat_registration(monkeypatch, rigid):
+    """Debris skews the principal axes; the dense search must still find the pose."""
+    ours, reference, n = _cloud_with_debris()
+    if rigid:
+        ours = ours / 0.04
+
+    def residual():
+        transform = mesh.fit_transform(ours, reference, rigid=rigid)
+        return float(np.linalg.norm(transform.apply(ours[:n]) - reference, axis=1).mean())
+
+    assert residual() < 0.1
+    monkeypatch.setattr(mesh, "DENSE_ROTATIONS", 0)
+    assert residual() > 1.0, "the principal-axis search alone now solves this; make it harder"
+
+
+def test_dense_search_never_worsens_the_objective(monkeypatch):
+    rng = np.random.default_rng(5)
+    ours, reference = rng.normal(size=(4_000, 3)) * [3, 2, 1], rng.normal(size=(4_000, 3)) * [2, 2, 1]
+    objective = lambda: mesh._registration_objective(
+        reference, mesh.fit_transform(ours, reference).apply(ours))
+    dense = objective()
+    monkeypatch.setattr(mesh, "DENSE_ROTATIONS", 0)
+    assert dense <= objective() + 1e-12

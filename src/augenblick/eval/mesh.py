@@ -22,6 +22,21 @@ DECRUFT_PERCENTILES = (100.0, 99.5, 99.0, 98.0, 95.0)
 SEARCH_SAMPLES = 8_000
 SEARCH_ITERATIONS = 10
 REFINE_CANDIDATES = 4
+# Dense search: rotations spread over SO(3), screened by matching the reference onto our mesh.
+DENSE_ROTATIONS = 300
+DENSE_SCALES = (0.8, 1.0, 1.25, 1.6)
+DENSE_COARSE_SAMPLES = 500
+DENSE_COARSE_ITERATIONS = 4
+DENSE_KEEP = 150
+DENSE_SAMPLES = 1_500
+DENSE_ITERATIONS = 12
+DENSE_CANDIDATES = 12
+DENSE_REFINE_SAMPLES = 8_000
+# A rigid fit that starts a few degrees off can need more than ICP_ITERATIONS; it stops early.
+DENSE_REFINE_ITERATIONS = 200
+DENSE_TRIM_PERCENTILE = 90.0
+# Share of the reference diagonal beyond which a point counts as unmatched when choosing a pose.
+OBJECTIVE_CAP = 0.05
 
 
 @dataclass(frozen=True)
@@ -187,9 +202,111 @@ def load_initial_transforms(path: Path, source: Path, reference: Path,
             for entry in entries]
 
 
+def _registration_objective(reference: np.ndarray, ours: np.ndarray) -> float:
+    """Symmetric Chamfer with each distance capped, used only to choose between poses.
+
+    Uncapped, surface that only one side has dominates the mean, and a wrong pose that brings
+    it nearer (often by shrinking our mesh) beats the right one.
+    """
+    cap = OBJECTIVE_CAP * float(np.linalg.norm(reference.max(axis=0) - reference.min(axis=0)))
+    forward = cKDTree(reference).query(ours, workers=-1)[0]
+    backward = cKDTree(ours).query(reference, workers=-1)[0]
+    return 0.5 * float(np.minimum(forward, cap).mean() + np.minimum(backward, cap).mean())
+
+
+def _inverse(transform: Transform) -> Transform:
+    rotation = transform.rotation.T
+    return Transform(1.0 / transform.scale, rotation,
+                     -(rotation @ transform.translation) / transform.scale)
+
+
+def _reference_icp(transform: Transform, dst: np.ndarray, src_tree: cKDTree, with_scale: bool,
+                   iterations: int):
+    """Trimmed ICP from the reference to our mesh; returns the pose and its truncated error.
+
+    Surface that only our mesh has never becomes a correspondence, so debris cannot pull the fit.
+    """
+    back = _inverse(transform)
+    cap = 0.1 * float(np.linalg.norm(dst.max(axis=0) - dst.min(axis=0)))
+    previous = np.inf
+    for _ in range(iterations):
+        distances, indices = src_tree.query(back.apply(dst))
+        keep = distances <= np.percentile(distances, DENSE_TRIM_PERCENTILE)
+        back = Transform(*_umeyama(dst[keep], src_tree.data[indices[keep]], with_scale))
+        if not back.scale > 0:
+            return None, np.inf
+        rms = float(np.sqrt((distances[keep] ** 2).mean()))
+        if abs(previous - rms) < 1e-7 * cap:
+            break
+        previous = rms
+    # Measured in reference units, so shrinking the reference does not lower the error.
+    distances = src_tree.query(back.apply(dst))[0] / back.scale
+    return _inverse(back), float(np.minimum(distances, cap).mean())
+
+
+def _dense_candidates(src: np.ndarray, dst: np.ndarray, with_scale: bool, seed: int):
+    """Poses from a search over SO(3) that tolerates a large share of extra surface in src.
+
+    The principal-axis starts assume both clouds have the same mass distribution. Extra surface
+    breaks that: it turns the axes, moves the centre and inflates the radius.
+    """
+    from scipy.spatial.transform import Rotation
+
+    if DENSE_ROTATIONS <= 0:
+        return
+    search_src = _subsample(src, SEARCH_SAMPLES, seed)
+    coarse_dst = _subsample(dst, DENSE_COARSE_SAMPLES, seed)
+    search_dst = _subsample(dst, DENSE_SAMPLES, seed)
+    tree = cKDTree(search_src)
+    centres = (src.mean(axis=0), np.median(src, axis=0))
+    dst_centre = dst.mean(axis=0)
+    ratio = (np.median(np.linalg.norm(dst - np.median(dst, axis=0), axis=1))
+             / np.median(np.linalg.norm(src - centres[1], axis=1)))
+    scales = [ratio * factor for factor in DENSE_SCALES] if with_scale else [1.0]
+    # Relative to the principal axes, so the search does not depend on the input pose.
+    dst_axes, src_axes = _pca_axes(dst), _pca_axes(src)
+    coarse = []
+    for rotation in Rotation.random(DENSE_ROTATIONS, random_state=seed).as_matrix():
+        rotation = dst_axes.T @ rotation @ src_axes
+        for centre, scale in itertools.product(centres, scales):
+            start = Transform(scale, rotation, dst_centre - scale * rotation @ centre)
+            pose, error = _reference_icp(start, coarse_dst, tree, with_scale,
+                                         DENSE_COARSE_ITERATIONS)
+            if pose is not None:
+                coarse.append((error, pose))
+    coarse.sort(key=lambda entry: entry[0])
+    screened = []
+    for _, start in coarse[:DENSE_KEEP]:
+        pose, error = _reference_icp(start, search_dst, tree, with_scale, DENSE_ITERATIONS)
+        if pose is not None:
+            screened.append((error, pose))
+    screened.sort(key=lambda entry: entry[0])
+
+    distinct = []
+    for _, pose in screened:
+        # Many starts fall into one basin; spend the refinement on different ones.
+        if all(np.trace(pose.rotation.T @ other.rotation) < 1 + 2 * np.cos(np.radians(10))
+               or abs(np.log(pose.scale / other.scale)) > 0.1 for other in distinct):
+            distinct.append(pose)
+        if len(distinct) == DENSE_CANDIDATES:
+            break
+
+    refine_dst = _subsample(dst, DENSE_REFINE_SAMPLES, seed)
+    src_tree, dst_tree = cKDTree(src), cKDTree(dst)
+    for pose in distinct:
+        refined, _ = _reference_icp(pose, refine_dst, src_tree, with_scale,
+                                    DENSE_REFINE_ITERATIONS)
+        if refined is None:
+            continue
+        yield refined
+        scale, rotation, translation = _icp(refined.apply(src), dst_tree, dst, with_scale)
+        yield Transform(float(scale * refined.scale), rotation @ refined.rotation,
+                        scale * rotation @ refined.translation + translation)
+
+
 def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
                   seed: int = 0, initial_transforms=(), diagnostics: dict | None = None) -> Transform:
-    """Keep the best PCA or supplied initial/refined pose under one objective."""
+    """Keep the best PCA, dense-search or supplied pose under one objective."""
     initial_transforms = tuple(validate_transform(t, rigid=rigid)
                                for t in initial_transforms)
     with_scale = not rigid
@@ -230,7 +347,7 @@ def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
             total_translation = (dst_radius * translation + dst_centre
                                  - total_scale * combined @ src_centre)
             candidate = Transform(float(total_scale), total_rotation, total_translation)
-            score_value = _symmetric_chamfer(dst_reference, candidate.apply(src_scoring))
+            score_value = _registration_objective(dst_reference, candidate.apply(src_scoring))
             if score_value < best_score:
                 best_score, best = score_value, candidate
 
@@ -239,6 +356,15 @@ def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
             pca_objective=float(best_score), selected_candidate="pca",
             pca_transform=({"scale": best.scale, "rotation": best.rotation.tolist(),
                             "translation": best.translation.tolist()} if best else None))
+
+    # Extra candidates under the same objective as the principal-axis ones.
+    for index, candidate in enumerate(_dense_candidates(src_scoring, dst_reference,
+                                                        with_scale, seed)):
+        score_value = _registration_objective(dst_reference, candidate.apply(src_scoring))
+        if score_value < best_score:
+            best_score, best = score_value, candidate
+            if diagnostics is not None:
+                diagnostics["selected_candidate"] = f"dense:{index}"
 
     # Supplied poses are additional candidates, never a replacement for the PCA
     # search. ICP optimizes trimmed one-way distances and can worsen the full
@@ -255,7 +381,7 @@ def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
                 radius * translation + centre
                 + scale * rotation @ (initial.translation - centre))
             for kind, candidate in (("initial", initial), ("refined", refined)):
-                score_value = _symmetric_chamfer(
+                score_value = _registration_objective(
                     dst_reference, candidate.apply(src_scoring))
                 if score_value < best_score:
                     best_score, best = score_value, candidate
@@ -266,7 +392,7 @@ def fit_transform(src: np.ndarray, dst: np.ndarray, *, rigid: bool = False,
         diagnostics["selected_objective"] = float(best_score)
     if best is None:  # pragma: no cover - only reachable with empty input
         raise ValueError("registration produced no candidate")
-    logger.debug(f"registered with scale {best.scale:.6f}, chamfer {best_score:.6g}")
+    logger.debug(f"registered with scale {best.scale:.6f}, objective {best_score:.6g}")
     return best
 
 
@@ -443,7 +569,7 @@ def main(argv: list[str] | None = None) -> int:
         {"scale": transform.scale, "rotation": transform.rotation.tolist(),
          "translation": transform.translation.tolist()} if transform else None)
     result["registration_objective"] = (
-        _symmetric_chamfer(registration_reference, transform.apply(registration_source))
+        _registration_objective(registration_reference, transform.apply(registration_source))
         if transform else None)
 
     print(f"{args.label or args.ours.name}: "
